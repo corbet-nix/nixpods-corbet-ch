@@ -18,7 +18,11 @@
 # the generator itself exit non-zero and emit NO `.service` file for that unit at all. Building
 # this derivation reproduces that failure through the actual lib/build.nix mechanism nixpods
 # ships, not a stand-in.
-{ pkgs, lib, podman }:
+{
+  pkgs,
+  lib,
+  podman,
+}:
 let
   build = import ../lib/build.nix { inherit lib; };
 in

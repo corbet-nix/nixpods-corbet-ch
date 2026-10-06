@@ -77,28 +77,32 @@
   # the two want to stay on the same major version; that is a fact about this option, not a
   # reason to avoid it.
   mkQuadletUnitPackage =
-    { pkgs
-    , podman
-    , type
-    , objects
-    , podmanPath ? null
-    , name ? "nixpods-quadlet-${type}"
-    , directoryName ? "nixpods-quadlet-units-${type}"
+    {
+      pkgs,
+      podman,
+      type,
+      objects,
+      podmanPath ? null,
+      name ? "nixpods-quadlet-${type}",
+      directoryName ? "nixpods-quadlet-units-${type}",
     }:
     let
       outDir = "$out/lib/systemd/${type}";
       services = map (obj: "${obj.serviceName}.service") objects;
     in
     pkgs.runCommand name
-      ({
-        # The generator reads ONLY this env var for its input directory -- no other
-        # configuration surface exists, which is exactly what makes it safe to drive from a
-        # `runCommand` builder that has no root, no podman socket, and no network reachable.
-        QUADLET_UNIT_DIRS = pkgs.symlinkJoin {
-          name = directoryName;
-          paths = map (obj: pkgs.writeTextDir obj.ref obj.text) objects;
-        };
-      } // lib.optionalAttrs (podmanPath != null) { PODMAN = podmanPath; })
+      (
+        {
+          # The generator reads ONLY this env var for its input directory -- no other
+          # configuration surface exists, which is exactly what makes it safe to drive from a
+          # `runCommand` builder that has no root, no podman socket, and no network reachable.
+          QUADLET_UNIT_DIRS = pkgs.symlinkJoin {
+            name = directoryName;
+            paths = map (obj: pkgs.writeTextDir obj.ref obj.text) objects;
+          };
+        }
+        // lib.optionalAttrs (podmanPath != null) { PODMAN = podmanPath; }
+      )
       ''
         mkdir -p "${outDir}"
         "${lib.getLib podman}/lib/systemd/${type}-generators/podman-${type}-generator" "${outDir}"

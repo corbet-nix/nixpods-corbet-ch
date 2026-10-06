@@ -3,7 +3,12 @@
 #
 # Unlike the Arch-backed system-manager plane, nixpkgs package installation is part of the same
 # evaluation and can be done directly from this module.
-{ config, lib, pkgs, ... }:
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
 let
   cfg = config.nixpods.packages;
 
@@ -18,11 +23,14 @@ let
   # tested with `hasAttrByPath` first (a `?`-style presence check that never forces or aborts on a
   # missing key), and `getAttrFromPath` is only ever called on a path already known to exist.
   path = pkgName: lib.splitString "." pkgName;
-  evals = map
-    (pkgName: { inherit pkgName; found = lib.hasAttrByPath (path pkgName) pkgs; })
-    cfg.nixosPackages;
+  evals = map (pkgName: {
+    inherit pkgName;
+    found = lib.hasAttrByPath (path pkgName) pkgs;
+  }) cfg.nixosPackages;
 
-  installable = map (entry: lib.getAttrFromPath (path entry.pkgName) pkgs) (lib.filter (entry: entry.found) evals);
+  installable = map (entry: lib.getAttrFromPath (path entry.pkgName) pkgs) (
+    lib.filter (entry: entry.found) evals
+  );
   unavailable = map (entry: entry.pkgName) (lib.filter (entry: !entry.found) evals);
 in
 {

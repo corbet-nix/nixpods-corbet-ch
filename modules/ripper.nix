@@ -182,14 +182,16 @@ in
       environment = {
         PUID = toString cfg.puid;
         PGID = toString cfg.pgid;
-      } // lib.optionalAttrs (cfg.timeZone != null) { TZ = cfg.timeZone; };
+      }
+      // lib.optionalAttrs (cfg.timeZone != null) { TZ = cfg.timeZone; };
 
       extraContainerConfig = {
         # `cdrom` is resolved against the CONTAINER's user database, not the host's -- this image
         # is Ubuntu-based and defines it. A host whose own optical group is named something else
         # (Arch calls it `optical`) is therefore not a reason to change this.
         GroupAdd = "cdrom";
-      } // lib.optionalAttrs (cfg.privileged || cfg.extraPodmanArgs != [ ]) {
+      }
+      // lib.optionalAttrs (cfg.privileged || cfg.extraPodmanArgs != [ ]) {
         PodmanArgs = lib.optional cfg.privileged "--privileged" ++ cfg.extraPodmanArgs;
       };
     };

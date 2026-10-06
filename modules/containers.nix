@@ -13,211 +13,228 @@ let
 
   cfg = config.nixpods.containers;
 
-  containerType = lib.types.submodule ({ name, config, ... }: {
-    options = {
-      enable = lib.mkOption {
-        type = lib.types.bool;
-        default = true;
-        description = "Whether this container is generated and installed at all.";
-      };
+  containerType = lib.types.submodule (
+    { name, config, ... }: {
+      options = {
+        enable = lib.mkOption {
+          type = lib.types.bool;
+          default = true;
+          description = "Whether this container is generated and installed at all.";
+        };
 
-      # ── image pinning: see the repo README's "image pinning" section for the full case ────
-      # The submodule itself lives in lib/options.nix so that appliance modules in this repo
-      # cannot grow a second, laxer one that this file's digest assertion never sees.
-      image = opts.imageOption { };
+        # ── image pinning: see the repo README's "image pinning" section for the full case ────
+        # The submodule itself lives in lib/options.nix so that appliance modules in this repo
+        # cannot grow a second, laxer one that this file's digest assertion never sees.
+        image = opts.imageOption { };
 
-      # ── root vs rootless: see lib/options.nix's rootlessOption for the full reasoning ──────
-      rootless.uid = opts.rootlessOption;
+        # ── root vs rootless: see lib/options.nix's rootlessOption for the full reasoning ──────
+        rootless.uid = opts.rootlessOption;
 
-      command = lib.mkOption {
-        type = lib.types.nullOr lib.types.str;
-        default = null;
-        example = "--config /etc/example/example.toml";
-        description = ''
-          Arguments appended after the image (Quadlet `Exec=`, systemd command-line syntax) --
-          added to the image's own ENTRYPOINT/CMD, not a replacement for it. `null` (the
-          default) runs the image exactly as it defines itself.
-        '';
-      };
+        command = lib.mkOption {
+          type = lib.types.nullOr lib.types.str;
+          default = null;
+          example = "--config /etc/example/example.toml";
+          description = ''
+            Arguments appended after the image (Quadlet `Exec=`, systemd command-line syntax) --
+            added to the image's own ENTRYPOINT/CMD, not a replacement for it. `null` (the
+            default) runs the image exactly as it defines itself.
+          '';
+        };
 
-      entrypoint = lib.mkOption {
-        type = lib.types.nullOr lib.types.str;
-        default = null;
-        description = "Override the image's own ENTRYPOINT (Quadlet `Entrypoint=`). Rarely needed; prefer `command` when the image's own entrypoint is fine as-is.";
-      };
+        entrypoint = lib.mkOption {
+          type = lib.types.nullOr lib.types.str;
+          default = null;
+          description = "Override the image's own ENTRYPOINT (Quadlet `Entrypoint=`). Rarely needed; prefer `command` when the image's own entrypoint is fine as-is.";
+        };
 
-      user = lib.mkOption {
-        type = lib.types.nullOr lib.types.str;
-        default = null;
-        example = "65534:65534";
-        description = ''
-          Which user (name, or numeric `uid[:gid]`) Podman runs the process as INSIDE the
-          container (Quadlet `User=`) -- unrelated to `rootless.uid` above, which instead picks
-          WHICH SYSTEMD MANAGER owns this unit. A rootful unit (`rootless.uid = null`, the
-          default) can and usually should still run its in-container process as an unprivileged
-          user via this option; the two knobs answer different questions and are set
-          independently.
-        '';
-      };
+        user = lib.mkOption {
+          type = lib.types.nullOr lib.types.str;
+          default = null;
+          example = "65534:65534";
+          description = ''
+            Which user (name, or numeric `uid[:gid]`) Podman runs the process as INSIDE the
+            container (Quadlet `User=`) -- unrelated to `rootless.uid` above, which instead picks
+            WHICH SYSTEMD MANAGER owns this unit. A rootful unit (`rootless.uid = null`, the
+            default) can and usually should still run its in-container process as an unprivileged
+            user via this option; the two knobs answer different questions and are set
+            independently.
+          '';
+        };
 
-      pod = lib.mkOption {
-        type = lib.types.nullOr lib.types.str;
-        default = null;
-        description = ''
-          Name of a `nixpods.pods.<name>` this container joins (Quadlet `Pod=`). Resolved to a
-          literal `BindsTo=`/`After=` pair on the generated unit at BUILD time, not a runtime
-          lookup -- see lib/build.nix's header for how this was verified. Must name a pod
-          actually declared in `nixpods.pods`; enforced by this module's own assertion.
-        '';
-      };
+        pod = lib.mkOption {
+          type = lib.types.nullOr lib.types.str;
+          default = null;
+          description = ''
+            Name of a `nixpods.pods.<name>` this container joins (Quadlet `Pod=`). Resolved to a
+            literal `BindsTo=`/`After=` pair on the generated unit at BUILD time, not a runtime
+            lookup -- see lib/build.nix's header for how this was verified. Must name a pod
+            actually declared in `nixpods.pods`; enforced by this module's own assertion.
+          '';
+        };
 
-      network = lib.mkOption {
-        type = lib.types.nullOr lib.types.str;
-        default = null;
-        example = "host";
-        description = ''
-          Raw Quadlet `Network=` value: `"host"`, `"none"`, or `"<name>.network"` for a
-          `nixpods.networks.<name>` declared alongside this container. `null` (the default)
-          leaves Podman's own default network behavior in place.
-        '';
-      };
+        network = lib.mkOption {
+          type = lib.types.nullOr lib.types.str;
+          default = null;
+          example = "host";
+          description = ''
+            Raw Quadlet `Network=` value: `"host"`, `"none"`, or `"<name>.network"` for a
+            `nixpods.networks.<name>` declared alongside this container. `null` (the default)
+            leaves Podman's own default network behavior in place.
+          '';
+        };
 
-      environment = lib.mkOption {
-        type = lib.types.attrsOf lib.types.str;
-        default = { };
-        description = "Environment variables set inside the container (Quadlet `Environment=`, one rendered line per entry).";
-      };
+        environment = lib.mkOption {
+          type = lib.types.attrsOf lib.types.str;
+          default = { };
+          description = "Environment variables set inside the container (Quadlet `Environment=`, one rendered line per entry).";
+        };
 
-      volumes = lib.mkOption {
-        type = lib.types.listOf lib.types.str;
-        default = [ ];
-        example = [ "/srv/example/data:/data" ];
-        description = "Raw `SRC:DEST[:OPTIONS]` bind/volume specs (Quadlet `Volume=`, repeatable).";
-      };
+        volumes = lib.mkOption {
+          type = lib.types.listOf lib.types.str;
+          default = [ ];
+          example = [ "/srv/example/data:/data" ];
+          description = "Raw `SRC:DEST[:OPTIONS]` bind/volume specs (Quadlet `Volume=`, repeatable).";
+        };
 
-      devices = lib.mkOption {
-        type = lib.types.listOf lib.types.str;
-        default = [ ];
-        example = [ "/dev/sr0:/dev/sr0" ];
-        description = ''
-          Host device nodes passed into the container as `HOST[:CONTAINER][:PERMISSIONS]`
-          (Quadlet `AddDevice=`, repeatable, rendered by the generator as `--device`).
+        devices = lib.mkOption {
+          type = lib.types.listOf lib.types.str;
+          default = [ ];
+          example = [ "/dev/sr0:/dev/sr0" ];
+          description = ''
+            Host device nodes passed into the container as `HOST[:CONTAINER][:PERMISSIONS]`
+            (Quadlet `AddDevice=`, repeatable, rendered by the generator as `--device`).
 
-          Typed rather than left to `extraContainerConfig` because a hardware dependency is one
-          of the two things that make a workload single-host BY NATURE -- which is this repo's
-          own stated reason to exist next to k3s (see the README's "Boundaries"). The option a
-          hardware-bound container needs most should not be the escape hatch.
-        '';
-      };
+            Typed rather than left to `extraContainerConfig` because a hardware dependency is one
+            of the two things that make a workload single-host BY NATURE -- which is this repo's
+            own stated reason to exist next to k3s (see the README's "Boundaries"). The option a
+            hardware-bound container needs most should not be the escape hatch.
+          '';
+        };
 
-      ports = lib.mkOption {
-        type = lib.types.listOf lib.types.str;
-        default = [ ];
-        example = [ "8080:80" ];
-        description = "Raw `[HOST_IP:]HOSTPORT:CONTAINERPORT` publish specs (Quadlet `PublishPort=`, repeatable).";
-      };
+        ports = lib.mkOption {
+          type = lib.types.listOf lib.types.str;
+          default = [ ];
+          example = [ "8080:80" ];
+          description = "Raw `[HOST_IP:]HOSTPORT:CONTAINERPORT` publish specs (Quadlet `PublishPort=`, repeatable).";
+        };
 
-      waitForNetworkOnline = lib.mkOption {
-        type = lib.types.bool;
-        default = true;
-        description = ''
-          Whether Quadlet adds its usual implicit network-readiness dependency to this unit
-          (`network-online.target` rootful, `podman-user-wait-network-online.service`
-          rootless). Default `true` matches upstream Quadlet behavior. Turn this OFF only for a
-          container known to start fine before the network is up: the rootless side of this
-          wait is a live, open nixpkgs footgun (see docs/gotchas.md) where the wait service can
-          time out for reasons unrelated to this container and add 60+ seconds to every start --
-          exactly the class of bug this repo exists to catch at build time rather than at 3am.
-          Rendered as `DefaultDependencies=false` in the generated unit's own `[Quadlet]`
-          section -- a real, distinct section from the same-named `[Unit]` key, which systemd
-          itself defines with a different meaning; see podman-systemd.unit(5).
-        '';
-      };
+        waitForNetworkOnline = lib.mkOption {
+          type = lib.types.bool;
+          default = true;
+          description = ''
+            Whether Quadlet adds its usual implicit network-readiness dependency to this unit
+            (`network-online.target` rootful, `podman-user-wait-network-online.service`
+            rootless). Default `true` matches upstream Quadlet behavior. Turn this OFF only for a
+            container known to start fine before the network is up: the rootless side of this
+            wait is a live, open nixpkgs footgun (see docs/gotchas.md) where the wait service can
+            time out for reasons unrelated to this container and add 60+ seconds to every start --
+            exactly the class of bug this repo exists to catch at build time rather than at 3am.
+            Rendered as `DefaultDependencies=false` in the generated unit's own `[Quadlet]`
+            section -- a real, distinct section from the same-named `[Unit]` key, which systemd
+            itself defines with a different meaning; see podman-systemd.unit(5).
+          '';
+        };
 
-      health = lib.mkOption {
-        description = "Liveness-check convention for this container -- see the submodule's own option docs.";
-        type = lib.types.submodule {
-          options = {
-            cmd = lib.mkOption {
-              type = lib.types.nullOr lib.types.str;
-              default = null;
-              description = ''
-                THE QUESTION: what command, run inside the container, proves it is actually
-                alive -- not merely that its PID exists (Quadlet `HealthCmd=`)? NO DEFAULT: a
-                healthcheck nixpods invented on this service's behalf would be a fake signal;
-                only the service itself knows what liveness means for it. `null` (the default)
-                means no healthcheck at all, and every other option in this submodule is then
-                inert -- omitted from the rendered unit entirely, not rendered with a
-                meaningless value.
-              '';
-            };
-            interval = lib.mkOption {
-              type = lib.types.str;
-              default = "30s";
-              description = "How often the health command re-runs once healthy (Quadlet `HealthInterval=`). Inert if `cmd` is unset.";
-            };
-            timeout = lib.mkOption {
-              type = lib.types.str;
-              default = "5s";
-              description = "How long a single health command run may take before counting as a failure (Quadlet `HealthTimeout=`). Inert if `cmd` is unset.";
-            };
-            retries = lib.mkOption {
-              type = lib.types.ints.unsigned;
-              default = 3;
-              description = "Consecutive failures before the container is marked unhealthy (Quadlet `HealthRetries=`). Inert if `cmd` is unset.";
-            };
-            startPeriod = lib.mkOption {
-              type = lib.types.str;
-              default = "5s";
-              description = "Grace period after start during which failures don't count yet (Quadlet `HealthStartPeriod=`). Inert if `cmd` is unset.";
+        health = lib.mkOption {
+          description = "Liveness-check convention for this container -- see the submodule's own option docs.";
+          type = lib.types.submodule {
+            options = {
+              cmd = lib.mkOption {
+                type = lib.types.nullOr lib.types.str;
+                default = null;
+                description = ''
+                  THE QUESTION: what command, run inside the container, proves it is actually
+                  alive -- not merely that its PID exists (Quadlet `HealthCmd=`)? NO DEFAULT: a
+                  healthcheck nixpods invented on this service's behalf would be a fake signal;
+                  only the service itself knows what liveness means for it. `null` (the default)
+                  means no healthcheck at all, and every other option in this submodule is then
+                  inert -- omitted from the rendered unit entirely, not rendered with a
+                  meaningless value.
+                '';
+              };
+              interval = lib.mkOption {
+                type = lib.types.str;
+                default = "30s";
+                description = "How often the health command re-runs once healthy (Quadlet `HealthInterval=`). Inert if `cmd` is unset.";
+              };
+              timeout = lib.mkOption {
+                type = lib.types.str;
+                default = "5s";
+                description = "How long a single health command run may take before counting as a failure (Quadlet `HealthTimeout=`). Inert if `cmd` is unset.";
+              };
+              retries = lib.mkOption {
+                type = lib.types.ints.unsigned;
+                default = 3;
+                description = "Consecutive failures before the container is marked unhealthy (Quadlet `HealthRetries=`). Inert if `cmd` is unset.";
+              };
+              startPeriod = lib.mkOption {
+                type = lib.types.str;
+                default = "5s";
+                description = "Grace period after start during which failures don't count yet (Quadlet `HealthStartPeriod=`). Inert if `cmd` is unset.";
+              };
             };
           };
+          default = { };
         };
-        default = { };
+
+        oneshot = lib.mkOption {
+          type = lib.types.bool;
+          default = false;
+          description = ''
+            Whether this container is a job that RUNS TO COMPLETION rather than a service that
+            stays up (`Type=oneshot` in the generated unit instead of quadlet's default
+            `Type=notify`).
+
+            This changes the ExecStart the generator writes, not just a label: for `oneshot` it
+            omits `-d` and `--sdnotify=conmon`, so podman runs in the foreground under systemd,
+            `systemctl start <name>` blocks until the job is done, and the unit's result carries
+            the job's own exit status. Left `false`, the container is started detached and the
+            unit stays active for as long as the container runs.
+
+            Pair this with `wantedBy = [ ]` for a job the operator triggers by hand, and with
+            `restartIfChanged = false` so a deploy that changes an unrelated option does not
+            count as a trigger.
+          '';
+        };
+
+        restart = opts.restartOption;
+
+        restartIfChanged = opts.restartIfChangedOption;
+
+        wantedBy = opts.wantedByOption [ "multi-user.target" ];
+
+        extraUnitConfig = opts.extraSectionOption "Escape hatch into this unit's [Unit] section for keys not modeled above.";
+        extraContainerConfig = opts.extraSectionOption "Escape hatch into this unit's [Container] section for keys not modeled above.";
+        extraServiceConfig = opts.extraSectionOption "Escape hatch into this unit's [Service] section for keys not modeled above.";
+
+        # ── computed, read-only -- consumed by modules/nixpods.nix ──────────────────────────────
+        ref = lib.mkOption {
+          type = lib.types.str;
+          readOnly = true;
+          internal = true;
+          description = "The Quadlet source filename this container renders to.";
+        };
+        serviceName = lib.mkOption {
+          type = lib.types.str;
+          readOnly = true;
+          internal = true;
+          description = "The systemd service name (without .service) the generator is expected to produce.";
+        };
+        text = lib.mkOption {
+          type = lib.types.str;
+          readOnly = true;
+          internal = true;
+          description = "The rendered .container INI text.";
+        };
       };
 
-      oneshot = lib.mkOption {
-        type = lib.types.bool;
-        default = false;
-        description = ''
-          Whether this container is a job that RUNS TO COMPLETION rather than a service that
-          stays up (`Type=oneshot` in the generated unit instead of quadlet's default
-          `Type=notify`).
-
-          This changes the ExecStart the generator writes, not just a label: for `oneshot` it
-          omits `-d` and `--sdnotify=conmon`, so podman runs in the foreground under systemd,
-          `systemctl start <name>` blocks until the job is done, and the unit's result carries
-          the job's own exit status. Left `false`, the container is started detached and the
-          unit stays active for as long as the container runs.
-
-          Pair this with `wantedBy = [ ]` for a job the operator triggers by hand, and with
-          `restartIfChanged = false` so a deploy that changes an unrelated option does not
-          count as a trigger.
-        '';
+      config = {
+        ref = "${name}.container";
+        serviceName = name;
+        text = render.renderContainer name config;
       };
-
-      restart = opts.restartOption;
-
-      restartIfChanged = opts.restartIfChangedOption;
-
-      wantedBy = opts.wantedByOption [ "multi-user.target" ];
-
-      extraUnitConfig = opts.extraSectionOption "Escape hatch into this unit's [Unit] section for keys not modeled above.";
-      extraContainerConfig = opts.extraSectionOption "Escape hatch into this unit's [Container] section for keys not modeled above.";
-      extraServiceConfig = opts.extraSectionOption "Escape hatch into this unit's [Service] section for keys not modeled above.";
-
-      # ── computed, read-only -- consumed by modules/nixpods.nix ──────────────────────────────
-      ref = lib.mkOption { type = lib.types.str; readOnly = true; internal = true; description = "The Quadlet source filename this container renders to."; };
-      serviceName = lib.mkOption { type = lib.types.str; readOnly = true; internal = true; description = "The systemd service name (without .service) the generator is expected to produce."; };
-      text = lib.mkOption { type = lib.types.str; readOnly = true; internal = true; description = "The rendered .container INI text."; };
-    };
-
-    config = {
-      ref = "${name}.container";
-      serviceName = name;
-      text = render.renderContainer name config;
-    };
-  });
+    }
+  );
 in
 {
   options.nixpods.containers = lib.mkOption {
@@ -231,8 +248,8 @@ in
   };
 
   config = {
-    assertions = lib.flatten (lib.mapAttrsToList
-      (n: c: [
+    assertions = lib.flatten (
+      lib.mapAttrsToList (n: c: [
         {
           assertion = !c.enable || c.image.digest != null || c.image.allowFloatingTag;
           message = ''
@@ -271,17 +288,20 @@ in
             container, or point `pod` at one that already exists.
           '';
         }
-      ])
-      cfg);
+      ]) cfg
+    );
 
-    warnings = lib.flatten (lib.mapAttrsToList
-      (n: c: lib.optional (c.enable && c.image.digest == null && c.image.allowFloatingTag) ''
-        nixpods.containers.${n}: running from an unpinned tag
-        ("${c.image.repository}${lib.optionalString (c.image.tag != null) ":${c.image.tag}"}") by
-        explicit choice (allowFloatingTag = true). The registry can move these bits under this
-        host at any time with no corresponding change in this Nix config -- drift, accepted
-        knowingly. Pin `image.digest` to close this warning.
-      '')
-      cfg);
+    warnings = lib.flatten (
+      lib.mapAttrsToList (
+        n: c:
+        lib.optional (c.enable && c.image.digest == null && c.image.allowFloatingTag) ''
+          nixpods.containers.${n}: running from an unpinned tag
+          ("${c.image.repository}${lib.optionalString (c.image.tag != null) ":${c.image.tag}"}") by
+          explicit choice (allowFloatingTag = true). The registry can move these bits under this
+          host at any time with no corresponding change in this Nix config -- drift, accepted
+          knowingly. Pin `image.digest` to close this warning.
+        ''
+      ) cfg
+    );
   };
 }

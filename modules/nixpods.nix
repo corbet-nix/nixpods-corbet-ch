@@ -37,7 +37,12 @@
 #
 # Nothing here ever runs podman, starts a container, or touches the network -- see the repo
 # README's "Boundaries" section for why that boundary is deliberate.
-{ lib, config, pkgs, ... }:
+{
+  lib,
+  config,
+  pkgs,
+  ...
+}:
 
 let
   cfg = config.nixpods;
@@ -67,13 +72,15 @@ let
   # `systemd.user.services` override each unit's `wantedBy` lands on, which is already keyed by
   # serviceName below regardless of uid, so no further split is actually needed for THAT part --
   # the uid only matters for the linger warning the NixOS backend raises.
-  mkUnits = type: objects: build.mkQuadletUnitPackage {
-    inherit pkgs type objects;
-    podman = cfg.podman.package;
-    podmanPath = cfg.podman.path;
-    name = "nixpods-quadlet-${type}";
-    directoryName = "nixpods-quadlet-units-${type}";
-  };
+  mkUnits =
+    type: objects:
+    build.mkQuadletUnitPackage {
+      inherit pkgs type objects;
+      podman = cfg.podman.package;
+      podmanPath = cfg.podman.path;
+      name = "nixpods-quadlet-${type}";
+      directoryName = "nixpods-quadlet-units-${type}";
+    };
 
   # NOTE: `obj.serviceName` here, with NO ".service" appended -- `systemd.services.<name>` /
   # `systemd.user.services.<name>` both already imply the suffix themselves (NixOS appends it
@@ -81,10 +88,12 @@ let
   # "${obj.serviceName}.service" (see its own `services = map (obj: "${obj.serviceName}.service")
   # objects` line), but that is a filename, not this attribute name -- the two must not be
   # confused.
-  mkOverride = obj: lib.nameValuePair obj.serviceName {
-    overrideStrategy = "asDropin";
-    inherit (obj) wantedBy restartIfChanged;
-  };
+  mkOverride =
+    obj:
+    lib.nameValuePair obj.serviceName {
+      overrideStrategy = "asDropin";
+      inherit (obj) wantedBy restartIfChanged;
+    };
 
   # ── cross-kind sanity: two independent checks quadlet-nix's own modules/common.nix makes,
   # kept here because they are a property of the WHOLE collection, not of any one kind ─────────
@@ -210,7 +219,9 @@ in
         systemUnits = if rootfulObjects == [ ] then null else mkUnits "system" rootfulObjects;
         userUnits = if rootlessObjects == [ ] then null else mkUnits "user" rootlessObjects;
         userOverrides = lib.listToAttrs (map mkOverride rootlessObjects);
-        rootlessUids = lib.listToAttrs (map (o: lib.nameValuePair o.serviceName o.rootless.uid) rootlessObjects);
+        rootlessUids = lib.listToAttrs (
+          map (o: lib.nameValuePair o.serviceName o.rootless.uid) rootlessObjects
+        );
       };
     }
 

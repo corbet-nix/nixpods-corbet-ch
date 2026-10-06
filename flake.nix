@@ -12,10 +12,18 @@
   inputs.system-manager.url = "github:numtide/system-manager";
   inputs.system-manager.inputs.nixpkgs.follows = "nixpkgs";
 
-  outputs = { self, nixpkgs, system-manager }:
+  outputs =
+    {
+      self,
+      nixpkgs,
+      system-manager,
+    }:
     let
       lib = nixpkgs.lib;
-      systems = [ "x86_64-linux" "aarch64-linux" ];
+      systems = [
+        "x86_64-linux"
+        "aarch64-linux"
+      ];
       forAllSystems = f: lib.genAttrs systems f;
     in
     {
@@ -45,14 +53,14 @@
         options = import ./lib/options.nix { inherit lib; };
       };
 
-      checks = forAllSystems (system:
-        import ./checks
-          {
-            pkgs = nixpkgs.legacyPackages.${system};
-            inherit lib system;
-            nixpodsModule = self.nixosModules.nixpods;
-            packagesModule = self.nixosModules.packages;
-          }
+      checks = forAllSystems (
+        system:
+        import ./checks {
+          pkgs = nixpkgs.legacyPackages.${system};
+          inherit lib system;
+          nixpodsModule = self.nixosModules.nixpods;
+          packagesModule = self.nixosModules.packages;
+        }
         // {
           system-manager-eval-tests = import ./checks/system-manager-eval-tests.nix {
             pkgs = nixpkgs.legacyPackages.${system};
@@ -71,9 +79,12 @@
       #
       # is expected, on purpose, to fail -- see checks/demo-malformed-fails-build.nix's own header
       # for why this is the repo's actual thesis, not a contrived example.
-      packages = forAllSystems (system:
-        let pkgs = nixpkgs.legacyPackages.${system};
-        in {
+      packages = forAllSystems (
+        system:
+        let
+          pkgs = nixpkgs.legacyPackages.${system};
+        in
+        {
           demo-malformed-container-fails-build = import ./checks/demo-malformed-fails-build.nix {
             inherit pkgs lib;
             podman = pkgs.podman;
@@ -81,6 +92,6 @@
         }
       );
 
-      formatter = forAllSystems (system: nixpkgs.legacyPackages.${system}.nixpkgs-fmt);
+      formatter = forAllSystems (system: nixpkgs.legacyPackages.${system}.nixfmt-rfc-style);
     };
 }

@@ -30,33 +30,40 @@ let
   # which is not what an INI reader expects for a key documented as taking literal `true`/
   # `false` (Quadlet's `Internal=`, `NetworkDeleteOnStop=`, `DefaultDependencies=`, ...) --
   # booleans need their own branch; everything else (strings, ints) coerces the way you'd expect.
-  mkValueString = value:
-    if builtins.isBool value then (if value then "true" else "false")
-    else toString value;
+  mkValueString =
+    value: if builtins.isBool value then (if value then "true" else "false") else toString value;
 
   mkLine = key: value: "${key}=${mkValueString value}";
 
-  sectionLines = entries:
-    lib.concatMap
-      (e:
-        if e.value == null then [ ]
-        else if lib.isList e.value then map (mkLine e.key) e.value
-        else [ (mkLine e.key e.value) ])
-      entries;
+  sectionLines =
+    entries:
+    lib.concatMap (
+      e:
+      if e.value == null then
+        [ ]
+      else if lib.isList e.value then
+        map (mkLine e.key) e.value
+      else
+        [ (mkLine e.key e.value) ]
+    ) entries;
 
   # Escape-hatch sections (lib/options.nix's `extraSectionOption`) are already plain
   # `attrsOf (either str (listOf str))` rather than ordered lists -- turn them into the same
   # entry shape so they can be appended to a typed section's own entries.
   extraEntries = attrs: lib.mapAttrsToList (key: value: { inherit key value; }) attrs;
 
-  mkSection = name: entries:
-    let lines = sectionLines entries;
-    in lib.optionalString (lines != [ ]) (
-      "[${name}]\n" + lib.concatStringsSep "\n" lines + "\n"
-    );
+  mkSection =
+    name: entries:
+    let
+      lines = sectionLines entries;
+    in
+    lib.optionalString (lines != [ ]) ("[${name}]\n" + lib.concatStringsSep "\n" lines + "\n");
 
-  mkUnitText = sections:
-    lib.concatStringsSep "\n" (lib.filter (s: s != "") (map ({ name, entries }: mkSection name entries) sections));
+  mkUnitText =
+    sections:
+    lib.concatStringsSep "\n" (
+      lib.filter (s: s != "") (map ({ name, entries }: mkSection name entries) sections)
+    );
 in
 rec {
   inherit mkSection mkUnitText extraEntries;
@@ -66,7 +73,13 @@ rec {
   # what literal string does Quadlet's `Image=` get? The tag is NEVER by itself sufficient to
   # resolve the image here -- see modules/containers.nix's assertion, which is what actually
   # enforces that a digest must be present unless a host explicitly opts out.
-  mkImageRef = { repository, tag, digest, ... }:
+  mkImageRef =
+    {
+      repository,
+      tag,
+      digest,
+      ...
+    }:
     let
       tagPart = lib.optionalString (tag != null) ":${tag}";
       digestPart = lib.optionalString (digest != null) "@${digest}";
@@ -74,7 +87,8 @@ rec {
     "${repository}${tagPart}${digestPart}";
 
   # ── [Container] ─────────────────────────────────────────────────────────────────────────
-  renderContainer = name: cfg:
+  renderContainer =
+    name: cfg:
     let
       image = mkImageRef cfg.image;
     in
@@ -82,36 +96,95 @@ rec {
       {
         name = "Unit";
         entries = [
-          { key = "Description"; value = "nixpods container ${name}"; }
-          { key = "StartLimitBurst"; value = cfg.restart.startLimitBurst; }
-          { key = "StartLimitIntervalSec"; value = cfg.restart.startLimitIntervalSec; }
-        ] ++ extraEntries cfg.extraUnitConfig;
+          {
+            key = "Description";
+            value = "nixpods container ${name}";
+          }
+          {
+            key = "StartLimitBurst";
+            value = cfg.restart.startLimitBurst;
+          }
+          {
+            key = "StartLimitIntervalSec";
+            value = cfg.restart.startLimitIntervalSec;
+          }
+        ]
+        ++ extraEntries cfg.extraUnitConfig;
       }
       {
         name = "Quadlet";
         entries = [
-          { key = "DefaultDependencies"; value = if cfg.waitForNetworkOnline then null else false; }
+          {
+            key = "DefaultDependencies";
+            value = if cfg.waitForNetworkOnline then null else false;
+          }
         ];
       }
       {
         name = "Container";
         entries = [
-          { key = "Image"; value = image; }
-          { key = "Exec"; value = cfg.command; }
-          { key = "Entrypoint"; value = cfg.entrypoint; }
-          { key = "User"; value = cfg.user; }
-          { key = "Pod"; value = if cfg.pod != null then "${cfg.pod}.pod" else null; }
-          { key = "Network"; value = cfg.network; }
-          { key = "Environment"; value = lib.mapAttrsToList (k: v: "${k}=${v}") cfg.environment; }
-          { key = "Volume"; value = cfg.volumes; }
-          { key = "AddDevice"; value = cfg.devices; }
-          { key = "PublishPort"; value = cfg.ports; }
-          { key = "HealthCmd"; value = cfg.health.cmd; }
-          { key = "HealthInterval"; value = if cfg.health.cmd != null then cfg.health.interval else null; }
-          { key = "HealthTimeout"; value = if cfg.health.cmd != null then cfg.health.timeout else null; }
-          { key = "HealthRetries"; value = if cfg.health.cmd != null then cfg.health.retries else null; }
-          { key = "HealthStartPeriod"; value = if cfg.health.cmd != null then cfg.health.startPeriod else null; }
-        ] ++ extraEntries cfg.extraContainerConfig;
+          {
+            key = "Image";
+            value = image;
+          }
+          {
+            key = "Exec";
+            value = cfg.command;
+          }
+          {
+            key = "Entrypoint";
+            value = cfg.entrypoint;
+          }
+          {
+            key = "User";
+            value = cfg.user;
+          }
+          {
+            key = "Pod";
+            value = if cfg.pod != null then "${cfg.pod}.pod" else null;
+          }
+          {
+            key = "Network";
+            value = cfg.network;
+          }
+          {
+            key = "Environment";
+            value = lib.mapAttrsToList (k: v: "${k}=${v}") cfg.environment;
+          }
+          {
+            key = "Volume";
+            value = cfg.volumes;
+          }
+          {
+            key = "AddDevice";
+            value = cfg.devices;
+          }
+          {
+            key = "PublishPort";
+            value = cfg.ports;
+          }
+          {
+            key = "HealthCmd";
+            value = cfg.health.cmd;
+          }
+          {
+            key = "HealthInterval";
+            value = if cfg.health.cmd != null then cfg.health.interval else null;
+          }
+          {
+            key = "HealthTimeout";
+            value = if cfg.health.cmd != null then cfg.health.timeout else null;
+          }
+          {
+            key = "HealthRetries";
+            value = if cfg.health.cmd != null then cfg.health.retries else null;
+          }
+          {
+            key = "HealthStartPeriod";
+            value = if cfg.health.cmd != null then cfg.health.startPeriod else null;
+          }
+        ]
+        ++ extraEntries cfg.extraContainerConfig;
       }
       {
         name = "Service";
@@ -125,68 +198,126 @@ rec {
           # the difference between `systemctl start` returning immediately and `systemctl
           # start` returning the job's own exit status. Left unset (null) for a normal
           # long-running container, so quadlet's own default stands unmentioned.
-          { key = "Type"; value = if cfg.oneshot then "oneshot" else null; }
-          { key = "Restart"; value = cfg.restart.policy; }
-          { key = "RestartSec"; value = cfg.restart.restartSec; }
-        ] ++ extraEntries cfg.extraServiceConfig;
+          {
+            key = "Type";
+            value = if cfg.oneshot then "oneshot" else null;
+          }
+          {
+            key = "Restart";
+            value = cfg.restart.policy;
+          }
+          {
+            key = "RestartSec";
+            value = cfg.restart.restartSec;
+          }
+        ]
+        ++ extraEntries cfg.extraServiceConfig;
       }
     ];
 
   # ── [Pod] ───────────────────────────────────────────────────────────────────────────────
-  renderPod = name: cfg:
+  renderPod =
+    name: cfg:
     mkUnitText [
       {
         name = "Unit";
         entries = [
-          { key = "Description"; value = "nixpods pod ${name}"; }
-          { key = "StartLimitBurst"; value = cfg.restart.startLimitBurst; }
-          { key = "StartLimitIntervalSec"; value = cfg.restart.startLimitIntervalSec; }
-        ] ++ extraEntries cfg.extraUnitConfig;
+          {
+            key = "Description";
+            value = "nixpods pod ${name}";
+          }
+          {
+            key = "StartLimitBurst";
+            value = cfg.restart.startLimitBurst;
+          }
+          {
+            key = "StartLimitIntervalSec";
+            value = cfg.restart.startLimitIntervalSec;
+          }
+        ]
+        ++ extraEntries cfg.extraUnitConfig;
       }
       {
         name = "Pod";
         entries = [
-          { key = "Network"; value = cfg.network; }
-          { key = "PublishPort"; value = cfg.ports; }
-        ] ++ extraEntries cfg.extraPodConfig;
+          {
+            key = "Network";
+            value = cfg.network;
+          }
+          {
+            key = "PublishPort";
+            value = cfg.ports;
+          }
+        ]
+        ++ extraEntries cfg.extraPodConfig;
       }
       {
         name = "Service";
         entries = [
-          { key = "Restart"; value = cfg.restart.policy; }
-        ] ++ extraEntries cfg.extraServiceConfig;
+          {
+            key = "Restart";
+            value = cfg.restart.policy;
+          }
+        ]
+        ++ extraEntries cfg.extraServiceConfig;
       }
     ];
 
   # ── [Network] ───────────────────────────────────────────────────────────────────────────
-  renderNetwork = name: cfg:
+  renderNetwork =
+    name: cfg:
     mkUnitText [
       {
         name = "Unit";
         entries = [
-          { key = "Description"; value = "nixpods network ${name}"; }
-        ] ++ extraEntries cfg.extraUnitConfig;
+          {
+            key = "Description";
+            value = "nixpods network ${name}";
+          }
+        ]
+        ++ extraEntries cfg.extraUnitConfig;
       }
       {
         name = "Network";
         entries = [
-          { key = "Driver"; value = cfg.driver; }
-          { key = "Internal"; value = if cfg.internal then true else null; }
-          { key = "Subnet"; value = cfg.subnet; }
-          { key = "Gateway"; value = cfg.gateway; }
-          { key = "NetworkDeleteOnStop"; value = true; }
-        ] ++ extraEntries cfg.extraNetworkConfig;
+          {
+            key = "Driver";
+            value = cfg.driver;
+          }
+          {
+            key = "Internal";
+            value = if cfg.internal then true else null;
+          }
+          {
+            key = "Subnet";
+            value = cfg.subnet;
+          }
+          {
+            key = "Gateway";
+            value = cfg.gateway;
+          }
+          {
+            key = "NetworkDeleteOnStop";
+            value = true;
+          }
+        ]
+        ++ extraEntries cfg.extraNetworkConfig;
       }
     ];
 
   # ── [Volume] ────────────────────────────────────────────────────────────────────────────
-  renderVolume = name: cfg:
+  renderVolume =
+    name: cfg:
     mkUnitText [
       {
         name = "Unit";
         entries = [
-          { key = "Description"; value = "nixpods volume ${name}"; }
-        ] ++ extraEntries cfg.extraUnitConfig;
+          {
+            key = "Description";
+            value = "nixpods volume ${name}";
+          }
+        ]
+        ++ extraEntries cfg.extraUnitConfig;
       }
       {
         name = "Volume";

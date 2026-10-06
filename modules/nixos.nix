@@ -53,20 +53,25 @@ in
       # `users.users.*` entry with `linger = true` in THIS config; says nothing about lingering
       # managed imperatively (`loginctl enable-linger`) outside NixOS, which this cannot see and
       # does not warn about.
-      warnings = lib.mapAttrsToList
-        (serviceName: uid: ''
-          nixpods: ${serviceName} installs into uid ${toString uid}'s systemd --user
-          manager (rootless.uid is set), but no users.users.<name> entry in this config has that
-          uid with linger = true. Without lingering, that uid's --user manager does not exist
-          until someone actually logs in, and this unit will not start at boot. Either set
-          users.users.<name>.linger = true for the user at uid ${toString uid}, or
-          confirm lingering is already enabled imperatively (`loginctl enable-linger`) outside
-          this config -- nixpods cannot see that state and cannot avoid warning about it here.
-        '')
-        (lib.filterAttrs
-          (_: uid: !(lib.any (u: u.linger or false)
-            (lib.attrValues (lib.filterAttrs (_: u: (u.uid or null) == uid) config.users.users))))
-          cfg.build.rootlessUids);
+      warnings =
+        lib.mapAttrsToList
+          (serviceName: uid: ''
+            nixpods: ${serviceName} installs into uid ${toString uid}'s systemd --user
+            manager (rootless.uid is set), but no users.users.<name> entry in this config has that
+            uid with linger = true. Without lingering, that uid's --user manager does not exist
+            until someone actually logs in, and this unit will not start at boot. Either set
+            users.users.<name>.linger = true for the user at uid ${toString uid}, or
+            confirm lingering is already enabled imperatively (`loginctl enable-linger`) outside
+            this config -- nixpods cannot see that state and cannot avoid warning about it here.
+          '')
+          (
+            lib.filterAttrs (
+              _: uid:
+              !(lib.any (u: u.linger or false) (
+                lib.attrValues (lib.filterAttrs (_: u: (u.uid or null) == uid) config.users.users)
+              ))
+            ) cfg.build.rootlessUids
+          );
     })
   ];
 }

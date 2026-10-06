@@ -18,14 +18,19 @@
 # That is a faithful match for reality (a real host's own build throws identically), so the
 # deliberately-failing fixture below is checked with `tryEval` confirming the throw, not by
 # reading an assertions list after the fact.
-{ pkgs, systemManagerModule, systemManagerLib }:
+{
+  pkgs,
+  systemManagerModule,
+  systemManagerLib,
+}:
 
 let
   lib = pkgs.lib;
 
   digest = "sha256:0000000000000000000000000000000000000000000000000000000000000000";
 
-  evalFor = extraConfig:
+  evalFor =
+    extraConfig:
     (systemManagerLib.makeSystemConfig {
       modules = [
         systemManagerModule
@@ -34,7 +39,8 @@ let
       ];
     }).config;
 
-  evalFails = extraConfig: !(builtins.tryEval (builtins.seq (evalFor extraConfig).systemd.packages true)).success;
+  evalFails =
+    extraConfig: !(builtins.tryEval (builtins.seq (evalFor extraConfig).systemd.packages true)).success;
 
   check = name: ok: detail: { inherit name ok detail; };
 
@@ -51,7 +57,11 @@ let
 
   plainContainerHost = {
     nixpods.containers.web = {
-      image = { repository = "docker.io/library/nginx"; tag = "1.27"; inherit digest; };
+      image = {
+        repository = "docker.io/library/nginx";
+        tag = "1.27";
+        inherit digest;
+      };
       ports = [ "8080:80" ];
     };
   };
@@ -60,7 +70,10 @@ let
   skewAccepted = {
     nixpods.podman.requireMatchingMajor = false;
     nixpods.containers.web = {
-      image = { repository = "docker.io/library/nginx"; inherit digest; };
+      image = {
+        repository = "docker.io/library/nginx";
+        inherit digest;
+      };
     };
   };
 
@@ -68,7 +81,10 @@ let
   # `systemd/system` and nothing else, so the unit would be generated and installed nowhere.
   rootlessHost = {
     nixpods.containers.web = {
-      image = { repository = "docker.io/library/nginx"; inherit digest; };
+      image = {
+        repository = "docker.io/library/nginx";
+        inherit digest;
+      };
       rootless.uid = 1000;
     };
   };
@@ -77,34 +93,43 @@ let
   plain = evalFor plainContainerHost;
 
   results = [
-    (check "system-manager/plain-container-evaluates"
-      (plain.systemd.packages != [ ])
-      "expected a declared container to install a generated unit package via systemd.packages; got: ${builtins.toJSON (map (p: p.name) plain.systemd.packages)}")
+    (check "system-manager/plain-container-evaluates" (plain.systemd.packages != [ ])
+      "expected a declared container to install a generated unit package via systemd.packages; got: ${
+        builtins.toJSON (map (p: p.name) plain.systemd.packages)
+      }"
+    )
 
     (check "system-manager/units-package-lands-in-the-system-tree"
       (lib.any (p: p.name == "nixpods-quadlet-system") plain.systemd.packages)
-      "systemd.packages: ${builtins.toJSON (map (p: p.name) plain.systemd.packages)}")
+      "systemd.packages: ${builtins.toJSON (map (p: p.name) plain.systemd.packages)}"
+    )
 
     (check "system-manager/wantedBy-drop-in-reaches-systemd.services"
       (
-        let svc = plain.systemd.services.web;
-        in svc.overrideStrategy == "asDropin" && svc.wantedBy == [ "multi-user.target" ]
+        let
+          svc = plain.systemd.services.web;
+        in
+        svc.overrideStrategy == "asDropin" && svc.wantedBy == [ "multi-user.target" ]
       )
-      "systemd.services.web: overrideStrategy=${plain.systemd.services.web.overrideStrategy}, wantedBy=${builtins.toJSON plain.systemd.services.web.wantedBy}")
+      "systemd.services.web: overrideStrategy=${plain.systemd.services.web.overrideStrategy}, wantedBy=${builtins.toJSON plain.systemd.services.web.wantedBy}"
+    )
 
     # The generated ExecStart must name the DISTRO's podman, not a nix-built second copy.
-    (check "system-manager/podman-path-defaults-to-the-distro-binary"
-      (plain.nixpods.podman.path == "/usr/bin/podman")
-      "nixpods.podman.path: ${builtins.toJSON plain.nixpods.podman.path}")
+    (check "system-manager/podman-path-defaults-to-the-distro-binary" (
+      plain.nixpods.podman.path == "/usr/bin/podman"
+    ) "nixpods.podman.path: ${builtins.toJSON plain.nixpods.podman.path}")
 
     # ...and because no build can prove a path outside the store exists, the plane's earliest
     # honest check is registered instead of skipped.
     (check "system-manager/pre-activation-assertion-guards-that-path"
       (
-        let a = plain.system-manager.preActivationAssertions.nixpods-podman;
-        in a.enable && lib.hasInfix "/usr/bin/podman" a.script
+        let
+          a = plain.system-manager.preActivationAssertions.nixpods-podman;
+        in
+        a.enable && lib.hasInfix "/usr/bin/podman" a.script
       )
-      "preActivationAssertions.nixpods-podman: ${builtins.toJSON plain.system-manager.preActivationAssertions.nixpods-podman}")
+      "preActivationAssertions.nixpods-podman: ${builtins.toJSON plain.system-manager.preActivationAssertions.nixpods-podman}"
+    )
 
     # ── generator/runtime major-version skew: the OTHER thing only this plane can get wrong ──
     # The generating podman is a Nix package, so its major version is known here; the running one
@@ -115,53 +140,59 @@ let
         let
           a = plain.system-manager.preActivationAssertions.nixpods-podman-version;
           generatingMajor = lib.versions.major plain.nixpods.podman.package.version;
-        in a.enable
-          && lib.hasInfix "/usr/bin/podman --version" a.script
-          && lib.hasInfix ''"${generatingMajor}")'' a.script
+        in
+        a.enable
+        && lib.hasInfix "/usr/bin/podman --version" a.script
+        && lib.hasInfix ''"${generatingMajor}")'' a.script
       )
-      "preActivationAssertions.nixpods-podman-version.script: ${plain.system-manager.preActivationAssertions.nixpods-podman-version.script}")
+      "preActivationAssertions.nixpods-podman-version.script: ${plain.system-manager.preActivationAssertions.nixpods-podman-version.script}"
+    )
 
     (check "system-manager/version-skew-refuses-the-deploy-by-default"
       (lib.hasInfix "exit 1" plain.system-manager.preActivationAssertions.nixpods-podman-version.script)
-      "script: ${plain.system-manager.preActivationAssertions.nixpods-podman-version.script}")
+      "script: ${plain.system-manager.preActivationAssertions.nixpods-podman-version.script}"
+    )
 
     # The opt-out drops the REFUSAL and keeps the REPORT -- the same shape as allowFloatingTag,
     # where taking the shortcut never makes the host indistinguishable from one that did not.
     (check "system-manager/version-skew-opt-out-keeps-the-report-and-drops-the-refusal"
       (
-        let s = (evalFor skewAccepted).system-manager.preActivationAssertions.nixpods-podman-version.script;
-        in !(lib.hasInfix "exit 1" s) && lib.hasInfix "different major versions" s
+        let
+          s = (evalFor skewAccepted).system-manager.preActivationAssertions.nixpods-podman-version.script;
+        in
+        !(lib.hasInfix "exit 1" s) && lib.hasInfix "different major versions" s
       )
-      "script: ${(evalFor skewAccepted).system-manager.preActivationAssertions.nixpods-podman-version.script}")
+      "script: ${(evalFor skewAccepted).system-manager.preActivationAssertions.nixpods-podman-version.script}"
+    )
 
     # It must be POSIX sh, not bash: this runs inside system-manager's own hook on a foreign
     # distro, where the shell is not this config's to assume.
-    (check "system-manager/version-check-uses-only-shell-builtins"
-      (
-        let s = plain.system-manager.preActivationAssertions.nixpods-podman-version.script;
-        in !(lib.hasInfix "awk" s) && !(lib.hasInfix "sed " s) && !(lib.hasInfix "grep " s)
-      )
-      "script: ${plain.system-manager.preActivationAssertions.nixpods-podman-version.script}")
+    (check "system-manager/version-check-uses-only-shell-builtins" (
+      let
+        s = plain.system-manager.preActivationAssertions.nixpods-podman-version.script;
+      in
+      !(lib.hasInfix "awk" s) && !(lib.hasInfix "sed " s) && !(lib.hasInfix "grep " s)
+    ) "script: ${plain.system-manager.preActivationAssertions.nixpods-podman-version.script}")
 
-    (check "system-manager/rootless-is-refused-by-name-not-silently-dropped"
-      (evalFails rootlessHost)
-      "expected rootless.uid on the system-manager plane to fail evaluation -- this plane has no systemd --user tree, so the unit would be generated and installed nowhere")
+    (check "system-manager/rootless-is-refused-by-name-not-silently-dropped" (evalFails rootlessHost)
+      "expected rootless.uid on the system-manager plane to fail evaluation -- this plane has no systemd --user tree, so the unit would be generated and installed nowhere"
+    )
 
     # ── the appliance, on the plane it is actually live on ────────────────────────────────
-    (check "system-manager/ripper-renders-the-same-container-here"
-      (
-        let text = ripper.nixpods.containers.ripper.text;
-        in lib.hasInfix "AddDevice=/dev/sr0:/dev/sr0" text
-          && lib.hasInfix "Volume=/srv/rips:/out" text
-          && lib.hasInfix "Type=oneshot" text
-          && lib.hasInfix "PodmanArgs=--privileged" text
-          && lib.hasInfix "Environment=TZ=UTC" text
-      )
-      "text: ${ripper.nixpods.containers.ripper.text}")
+    (check "system-manager/ripper-renders-the-same-container-here" (
+      let
+        text = ripper.nixpods.containers.ripper.text;
+      in
+      lib.hasInfix "AddDevice=/dev/sr0:/dev/sr0" text
+      && lib.hasInfix "Volume=/srv/rips:/out" text
+      && lib.hasInfix "Type=oneshot" text
+      && lib.hasInfix "PodmanArgs=--privileged" text
+      && lib.hasInfix "Environment=TZ=UTC" text
+    ) "text: ${ripper.nixpods.containers.ripper.text}")
 
-    (check "system-manager/ripper-is-not-wanted-by-anything"
-      (ripper.systemd.services.ripper.wantedBy == [ ])
-      "systemd.services.ripper.wantedBy: ${builtins.toJSON ripper.systemd.services.ripper.wantedBy}")
+    (check "system-manager/ripper-is-not-wanted-by-anything" (
+      ripper.systemd.services.ripper.wantedBy == [ ]
+    ) "systemd.services.ripper.wantedBy: ${builtins.toJSON ripper.systemd.services.ripper.wantedBy}")
 
     # THE ONE THAT MATTERS MOST ON THIS PLANE: system-manager's activator calls
     # `ReloadOrRestartUnit` on every unit whose definition changed, without checking whether it
@@ -169,32 +200,32 @@ let
     # in the drop-in it parses, editing an unrelated option and redeploying would start a rip.
     (check "system-manager/ripper-deploy-does-not-count-as-a-trigger"
       (!ripper.systemd.services.ripper.restartIfChanged)
-      "systemd.services.ripper.restartIfChanged: ${builtins.toJSON ripper.systemd.services.ripper.restartIfChanged}")
+      "systemd.services.ripper.restartIfChanged: ${builtins.toJSON ripper.systemd.services.ripper.restartIfChanged}"
+    )
 
-    (check "system-manager/ripper-directories-are-declared-through-tmpfiles"
-      (lib.any (r: lib.hasInfix "/srv/rips" r) ripper.systemd.tmpfiles.rules)
-      "tmpfiles.rules: ${builtins.toJSON ripper.systemd.tmpfiles.rules}")
+    (check "system-manager/ripper-directories-are-declared-through-tmpfiles" (lib.any (
+      r: lib.hasInfix "/srv/rips" r
+    ) ripper.systemd.tmpfiles.rules) "tmpfiles.rules: ${builtins.toJSON ripper.systemd.tmpfiles.rules}")
   ];
 
   failed = builtins.filter (r: !r.ok) results;
   report = lib.concatMapStringsSep "\n" (r: "  - ${r.name}: ${r.detail}") failed;
 in
-if failed != [ ]
-then
+if failed != [ ] then
   throw ''
     nixpods system-manager eval tests FAILED (${toString (builtins.length failed)}/${toString (builtins.length results)}):
     ${report}
   ''
 else
-# Not just an eval: BUILD the unit package this plane's config produced, and read the generated
-# unit back. This is the end-to-end proof of the repo's claim -- the same declaration, evaluated
-# through system-manager's own module system rather than NixOS's, still runs the real generator
-# and still produces a unit that calls the distro's podman.
+  # Not just an eval: BUILD the unit package this plane's config produced, and read the generated
+  # unit back. This is the end-to-end proof of the repo's claim -- the same declaration, evaluated
+  # through system-manager's own module system rather than NixOS's, still runs the real generator
+  # and still produces a unit that calls the distro's podman.
   pkgs.runCommand "nixpods-system-manager-eval-tests"
-  {
-    units = ripper.nixpods.build.systemUnits;
-    passedCount = toString (builtins.length results);
-  }
+    {
+      units = ripper.nixpods.build.systemUnits;
+      passedCount = toString (builtins.length results);
+    }
     ''
       set -eu
       SVC="$units/lib/systemd/system/ripper.service"

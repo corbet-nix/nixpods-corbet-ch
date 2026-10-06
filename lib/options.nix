@@ -21,64 +21,69 @@ rec {
   # mandatory, which is what a generic container wants -- guessing a repository there would be
   # the drift-by-typo this repo exists to catch, not commit. A digest is NEVER defaulted, for
   # either caller: the digest is the one field whose value is a fact about a moment in time.
-  imageOption = defaults: lib.mkOption {
-    description = "Which image this container runs, and how it is pinned -- see the submodule's own option docs.";
-    type = lib.types.submodule {
-      options = {
-        repository = lib.mkOption ({
-          type = lib.types.str;
-          example = "docker.io/library/nginx";
-          description = ''
-            THE QUESTION: which image repository does this container run? No default unless an
-            appliance module supplied one -- guessing a repository here would be exactly the kind
-            of silent drift-by-typo this repo exists to catch, not commit.
-          '';
-        } // lib.optionalAttrs (defaults ? repository) { default = defaults.repository; });
+  imageOption =
+    defaults:
+    lib.mkOption {
+      description = "Which image this container runs, and how it is pinned -- see the submodule's own option docs.";
+      type = lib.types.submodule {
+        options = {
+          repository = lib.mkOption (
+            {
+              type = lib.types.str;
+              example = "docker.io/library/nginx";
+              description = ''
+                THE QUESTION: which image repository does this container run? No default unless an
+                appliance module supplied one -- guessing a repository here would be exactly the kind
+                of silent drift-by-typo this repo exists to catch, not commit.
+              '';
+            }
+            // lib.optionalAttrs (defaults ? repository) { default = defaults.repository; }
+          );
 
-        tag = lib.mkOption {
-          type = lib.types.nullOr lib.types.str;
-          default = defaults.tag or null;
-          example = "1.27.3";
-          description = ''
-            A human-readable tag, kept purely for changelog/diff legibility and for tools
-            (Renovate and similar) that track upstream releases by tag. NEVER authoritative
-            on its own -- `digest` below is what actually resolves the pull; a tag with no
-            digest is exactly the floating reference this repo exists to catch (see
-            `allowFloatingTag`).
-          '';
-        };
+          tag = lib.mkOption {
+            type = lib.types.nullOr lib.types.str;
+            default = defaults.tag or null;
+            example = "1.27.3";
+            description = ''
+              A human-readable tag, kept purely for changelog/diff legibility and for tools
+              (Renovate and similar) that track upstream releases by tag. NEVER authoritative
+              on its own -- `digest` below is what actually resolves the pull; a tag with no
+              digest is exactly the floating reference this repo exists to catch (see
+              `allowFloatingTag`).
+            '';
+          };
 
-        digest = lib.mkOption {
-          type = lib.types.nullOr (lib.types.strMatching "sha256:[0-9a-f]{64}");
-          default = null;
-          example = "sha256:0000000000000000000000000000000000000000000000000000000000000000";
-          description = ''
-            THE QUESTION THIS OPTION ANSWERS: which exact bytes does this container run,
-            regardless of what the registry serves under `tag` tomorrow? This is the reason
-            nixpods exists at all -- without a digest, Podman (and Quadlet's own `AutoUpdate=`)
-            resolve `tag` at PULL time, so the exact image running on a host is whatever the
-            registry currently happens to serve under that name: drift that is, from this Nix
-            config's own perspective, indistinguishable from "nothing changed". NO DEFAULT. See
-            `allowFloatingTag` for the one deliberate opt-out, and modules/containers.nix's own
-            assertion for what happens if neither is set.
-          '';
-        };
+          digest = lib.mkOption {
+            type = lib.types.nullOr (lib.types.strMatching "sha256:[0-9a-f]{64}");
+            default = null;
+            example = "sha256:0000000000000000000000000000000000000000000000000000000000000000";
+            description = ''
+              THE QUESTION THIS OPTION ANSWERS: which exact bytes does this container run,
+              regardless of what the registry serves under `tag` tomorrow? This is the reason
+              nixpods exists at all -- without a digest, Podman (and Quadlet's own `AutoUpdate=`)
+              resolve `tag` at PULL time, so the exact image running on a host is whatever the
+              registry currently happens to serve under that name: drift that is, from this Nix
+              config's own perspective, indistinguishable from "nothing changed". NO DEFAULT. See
+              `allowFloatingTag` for the one deliberate opt-out, and modules/containers.nix's own
+              assertion for what happens if neither is set.
+            '';
+          };
 
-        allowFloatingTag = lib.mkOption {
-          type = lib.types.bool;
-          default = false;
-          description = ''
-            Explicit acknowledgement: run this container from `tag` alone, with no digest,
-            accepting that the registry can move the bits under this host with no corresponding
-            change to this Nix config. Default `false` on purpose -- THE POINT of nixpods is that
-            a container's image does not move unless a commit says so. Setting this `true` is
-            reported in `warnings` by container name every build, so a host that took this
-            shortcut is never quietly indistinguishable from one that pinned properly.
-          '';
+          allowFloatingTag = lib.mkOption {
+            type = lib.types.bool;
+            default = false;
+            description = ''
+              Explicit acknowledgement: run this container from `tag` alone, with no digest,
+              accepting that the registry can move the bits under this host with no corresponding
+              change to this Nix config. Default `false` on purpose -- THE POINT of nixpods is that
+              a container's image does not move unless a commit says so. Setting this `true` is
+              reported in `warnings` by container name every build, so a host that took this
+              shortcut is never quietly indistinguishable from one that pinned properly.
+            '';
+          };
         };
       };
     };
-  };
 
   # THE ROOT/ROOTLESS DECISION, encoded as one option every kind carries.
   #
@@ -143,11 +148,13 @@ rec {
   # Quadlet key (there are many -- `AddCapability=`, `Annotation=`, ...) be added without hand-
   # rolling INI text. Prefer a typed option in modules/*.nix over this whenever the same knob
   # would plausibly get reused; this exists for the long tail, not as the primary interface.
-  extraSectionOption = description: lib.mkOption {
-    type = with lib.types; attrsOf (either str (listOf str));
-    default = { };
-    inherit description;
-  };
+  extraSectionOption =
+    description:
+    lib.mkOption {
+      type = with lib.types; attrsOf (either str (listOf str));
+      default = { };
+      inherit description;
+    };
 
   # Which systemd targets pull this unit in. Left generic (not autoStart-derived) because a
   # network/volume that is only ever reached transitively through a container's own `Network=`/
@@ -156,18 +163,20 @@ rec {
   # reason to also be wanted by a target directly; `[]` is the honest default for those two
   # kinds, while containers and pods -- the two kinds meant to run on their own -- default to
   # actually being wanted.
-  wantedByOption = default: lib.mkOption {
-    type = lib.types.listOf lib.types.str;
-    inherit default;
-    description = ''
-      Which systemd targets this unit is wanted by. Installed as a drop-in
-      (`overrideStrategy = "asDropin"`) onto the build-time-generated unit rather than rendered
-      into the unit's own `[Install]` section -- Quadlet units in this repo carry no
-      `[Install]` section at all; NixOS's own `systemd.services.<name>.wantedBy` /
-      `systemd.user.services.<name>.wantedBy` mechanism is what actually wires activation, the
-      same as any other NixOS-declared unit.
-    '';
-  };
+  wantedByOption =
+    default:
+    lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      inherit default;
+      description = ''
+        Which systemd targets this unit is wanted by. Installed as a drop-in
+        (`overrideStrategy = "asDropin"`) onto the build-time-generated unit rather than rendered
+        into the unit's own `[Install]` section -- Quadlet units in this repo carry no
+        `[Install]` section at all; NixOS's own `systemd.services.<name>.wantedBy` /
+        `systemd.user.services.<name>.wantedBy` mechanism is what actually wires activation, the
+        same as any other NixOS-declared unit.
+      '';
+    };
 
   # WHAT A DEPLOY DOES TO A UNIT WHOSE DEFINITION CHANGED -- a different question from
   # `restart.policy` above, which is what the SUPERVISOR does when a running container exits.
@@ -216,7 +225,15 @@ rec {
   # `[Service]` keys are copied through to the generated unit verbatim (quadlet validates
   # `[Container]` keys, not `[Service]` ones -- see docs/gotchas.md), the type is the only place
   # that check can happen at all.
-  restartPolicies = [ "no" "on-success" "on-failure" "on-abnormal" "on-abort" "on-watchdog" "always" ];
+  restartPolicies = [
+    "no"
+    "on-success"
+    "on-failure"
+    "on-abnormal"
+    "on-abort"
+    "on-watchdog"
+    "always"
+  ];
 
   # systemd refuses to LOAD a `Type=oneshot` unit whose `Restart=` is `always` or `on-success`
   # ("Service has Restart= set to either always or on-success, which isn't allowed for
@@ -224,7 +241,13 @@ rec {
   # policies, see docs/gotchas.md. That failure lands at unit-load time on the host, which is
   # precisely the 3am discovery nixpods exists to move to build time; modules/containers.nix
   # asserts against this list instead.
-  oneshotRestartPolicies = [ "no" "on-failure" "on-abnormal" "on-abort" "on-watchdog" ];
+  oneshotRestartPolicies = [
+    "no"
+    "on-failure"
+    "on-abnormal"
+    "on-abort"
+    "on-watchdog"
+  ];
 
   restartOption = lib.mkOption {
     type = lib.types.submodule {
