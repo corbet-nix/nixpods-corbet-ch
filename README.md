@@ -1,291 +1,71 @@
 # nixpods
 
-**Podman Quadlet as a BUILD-TIME translator, never a boot-time generator -- typed Nix options for
-digest-pinned containers, pods, networks and volumes, rendered to real systemd units inside the
-Nix build sandbox.**
+`nixpods` declares Podman workloads as typed Nix options and translates them to Quadlet
+unit files at build time. Containers, pods, networks and volumes are declared once; the
+pure renderers in `lib/render.nix` turn each declaration into Quadlet INI text, and
+`lib/build.nix` runs podman's own quadlet generator inside the Nix build sandbox with
+`QUADLET_UNIT_DIRS` pointing at that text. The build fails if any expected `.service` file
+is not produced. The generated units are installed through `systemd.packages`, with
+`wantedBy` and `restartIfChanged` applied as `asDropin` overrides through
+`systemd.services` / `systemd.user.services`.
 
-## The problem this repo exists to fix
+The module surface is shared by two evaluation planes: NixOS (`nixosModules.nixpods`) and
+system-manager on a foreign distribution (`systemManagerModules.nixpods`). The same
+declaration renders on either plane; the two backend modules add only what is specific to
+their plane.
 
-Plain Quadlet places `.container`/`.pod`/`.network`/`.volume` INI files in
-`/etc/containers/systemd/` and lets podman's own systemd **generator** turn them into real units
-at every boot. On NixOS that is the wrong layer for it to happen in:
+Within the nix\* fleet, this repository owns the Podman/Quadlet concern. It takes
+`system-manager` as a flake input, used only by `checks`; no sibling nix\* repository
+currently lists `nixpods` as an input.
 
-- `nixos-rebuild build` cannot validate a quadlet file -- it is not Nix, and nothing in the
-  NixOS module system ever looks at it.
-- Systemd generators are contractually forbidden from aborting the boot they run during
-  (`systemd.generator(5)`): a malformed quadlet can make the generator log a warning and simply
-  emit **no unit at all**, and the rest of the boot proceeds regardless. The first anyone hears
-  about it is `systemctl start some-name.service` answering "Unit some-name.service not found" --
-  at 3am, not at build time. [nixpkgs#498524](https://github.com/NixOS/nixpkgs/issues/498524) is
-  a live, current example of exactly this shape: a quadlet-injected dependency went unsatisfied
-  and hung boots for 60+ seconds, invisible until it was already happening.
-- There is no `systemd.services.<name>` entry anywhere in `config` for a plain quadlet unit --
-  nothing to write an assertion against, nothing `nix flake check` can see.
+## How it works
 
-nixpods' answer: run the exact same generator **inside the Nix build sandbox**, at build time, and
-install the result as ordinary NixOS-managed units. If the input is bad, the BUILD fails, by name,
-before anything ever reaches a running host. That's it -- that's the entire mechanism. Everything
-else in this repo is the policy layer built on top of it.
+1. `modules/containers.nix`, `pods.nix`, `networks.nix` and `volumes.nix` declare typed
+   options. `modules/ripper.nix` is an appliance module that renders itself into
+   `nixpods.containers.<name>`.
+2. `lib/render.nix` converts a resolved option value into Quadlet `.container` / `.pod` /
+   `.network` / `.volume` text. It is pure: no `config`, no module system, no derivations.
+3. `modules/nixpods.nix` collects every enabled object, splits it by `rootless.uid`, and
+   calls `lib/build.nix`'s `mkQuadletUnitPackage` for the rootful and rootless groups.
+4. `mkQuadletUnitPackage` builds a `pkgs.runCommand` that invokes
+   `podman-system-generator` or `podman-user-generator` and then checks that every expected
+   `.service` file exists. Missing output fails the build.
+5. Rootful units are installed through `systemd.packages`. The NixOS backend additionally
+   installs rootless units and their overrides. The system-manager backend points generated
+   `Exec*=` lines at the distribution's own podman and refuses rootless objects.
 
-## The mechanism
+`lib/build.nix`'s header records that the function is a re-implementation of
+`mirkolenz/quadlet-nix`'s `lib.nix::mkQuadletUnitPackage`.
 
-podman's `quadlet` binary IS the systemd generator (`podman-system-generator` /
-`podman-user-generator` are plain symlinks to it). Verified this session, empirically, on a real
-build host:
+## Flake outputs
 
-- It is a pure, offline INI-to-unit translator: no root, no running podman daemon, no network
-  reachable. It reads exactly one environment variable, `QUADLET_UNIT_DIRS`, for its input.
-- A digest-pinned `.container` renders a real unit with `Type=notify`, `NotifyAccess=all`, and a
-  literal `ExecStart=/nix/store/.../bin/podman run ...` line.
-- `Pod=some.pod` resolves to a literal `BindsTo=some-pod.service` / `After=some-pod.service` pair
-  in the container's own `[Unit]` section at generation time -- not a runtime lookup.
-- The generated unit passed `systemd-analyze verify` clean, no extra flags.
-- Malformed input (an unrecognized key, a line with no `=`, an empty file, a missing required
-  key) reliably makes the generator itself exit non-zero and emit no `.service` file at all.
+The flake exposes two systems: `x86_64-linux` and `aarch64-linux`.
 
-See [`docs/gotchas.md`](docs/gotchas.md) for the full transcripts, including the one case
-(`HealthRetries=notanumber`) where the generator happily emits a unit that will only fail at
-container-start time -- outside what generation-time checking can catch, and not what this repo
-claims to catch.
-
-`lib/build.nix::mkQuadletUnitPackage` is the ~90-line function that does this: `pkgs.runCommand`
-with `QUADLET_UNIT_DIRS` pointed at a `symlinkJoin` of the rendered `.container`/`.pod`/
-`.network`/`.volume` files, then it runs the real generator binary, then it **asserts every
-expected `.service` file was actually emitted** before letting the build succeed. That last step
-is load-bearing, not defensive boilerplate: systemd's own generator contract explicitly permits a
-generator to log-and-skip a broken unit without a non-zero exit, so checking presence rather than
-trusting the exit code is what turns "the generator silently did less than we asked" into a build
-failure instead of an unexplained gap discovered later.
-
-This function is a **vendored** re-implementation of
-[mirkolenz/quadlet-nix](https://github.com/mirkolenz/quadlet-nix)'s `lib.nix::mkQuadletUnitPackage`
-(MIT-licensed) -- read there first for the upstream shape this was built from; the credit comment
-lives at the top of `lib/build.nix` itself. It is not a flake input: at the time this repo was
-written, that project was an 8-star repo created the same year with no production use outside its
-own test suite, and this exact technique is core mechanism for nixpods, not a dependency this repo
-should be one `flake.lock` bump away from losing control of. Everything downstream of this one
-function -- the option surface, the digest-pinning rules, the root/rootless default, the health
-and restart conventions -- is nixpods' own, not vendored from anywhere.
-
-Generated units install via NixOS's own `systemd.packages`, with `overrideStrategy = "asDropin"`
-used for the Nix-side `wantedBy` wiring -- units carry no `[Install]` section of their own; NixOS
-activates them the same way it activates any other unit it manages.
-
-## The policy layer -- what actually earns this repo
-
-The generator wrapper above is table stakes; the reason to reach for nixpods instead of a
-directory of hand-written `.container` files is these three decisions, made once and enforced
-consistently, instead of re-litigated (or forgotten) per service.
-
-### 1. Image pinning by digest
-
-An unpinned `:latest` (or any bare tag) is the exact drift that declarative configuration
-management exists to prevent: without a digest, Podman resolves the tag at PULL time, so the
-bits actually running on a host are whatever the registry currently happens to serve under that
-name -- indistinguishable, from this Nix config's own perspective, from "nothing changed".
-
-```nix
-nixpods.containers.web.image = {
-  repository = "example.org/app";   # required, no default
-  tag = "1.4.2";                    # optional -- human/changelog label ONLY, never authoritative
-  digest = "sha256:...";            # THE thing that actually pins the pull
-};
-```
-
-`tag` and `digest` are separate fields on purpose: `digest` is what actually resolves the image
-(Renovate-style tools can target it narrowly), `tag` stays purely for human/diff legibility. Omit
-`digest` with `allowFloatingTag` left at its default `false` and the build **fails, by name**,
-naming the exact container and the exact reason. Set `allowFloatingTag = true` and it builds, but
-with a `warnings` entry naming that container every single time -- a host that took the shortcut
-is never quietly indistinguishable from one that pinned properly. There is deliberately no
-`AutoUpdate=registry` knob anywhere in this repo: podman polling a registry and swapping a running
-container's image with no corresponding Nix config change is precisely the drift nixpods exists
-to prevent. The only accepted update path is: bump `digest`, `nixos-rebuild switch`.
-
-### 2. Rootful by default -- one decided default, not per-service guesswork
-
-`nixpods.containers.<name>.rootless.uid` is `null` (rootful, the system-wide manager) unless set.
-This is the considered default, not a placeholder, for one concrete and verified reason: NixOS
-does not reliably run a per-user (`--user`) systemd generator the way a stock rootless-podman
-setup on another distro assumes -- a nixpkgs maintainer's own words: user-generator support "is
-just clearly not extended to user generators" on NixOS. A rootless-podman-quadlet setup that
-depends on `systemd --user` invoking `podman-user-generator` at session start is standing on
-ground NixOS does not reliably provide.
-
-Build-time synthesis sidesteps this completely, root or rootless alike, because nixpods never
-depends on either generator running live: it always runs the SAME generator itself, at build
-time, and installs the result through `systemd.packages` -- which is system-level, but not
-system-manager-only. `nixos/lib/systemd-lib.nix`'s own `generateUnits` function defaults its
-`packages` argument to that exact same list regardless of whether it is scanning a package's
-`lib/systemd/system/` (root manager) or `lib/systemd/user/` (a `--user` manager) subtree -- read
-directly from nixpkgs, not assumed. That is the entire mechanism that lets a rootless object's
-generated unit reach `/etc/systemd/user` on NixOS at all.
-
-Sidestepping the generator does not sidestep everything rootless podman needs, which is why the
-default stays rootful until a workload has an actual reason to opt in:
-
-- the target uid's `--user` manager instance needs `users.users.<name>.linger = true` to exist
-  unprompted at boot -- nixpods warns by name when it can't confirm this, but does not manage
-  user accounts itself (out of scope, the same boundary `nixvm` draws around bridges it never
-  creates);
-- that uid needs its own subuid/subgid range, podman's own concern, not this repo's;
-- and the rootless network-online wait is a live, currently-open nixpkgs footgun (see
-  [`docs/gotchas.md`](docs/gotchas.md)) that `waitForNetworkOnline = false` exists specifically to
-  route around.
-
-### 3. Health and restart conventions, generated rather than retyped
-
-```nix
-nixpods.containers.web.health.cmd = "curl -f http://localhost/health";
-# interval/timeout/retries/startPeriod all have sane defaults; only `cmd` has none, on purpose --
-# a healthcheck nixpods invented on this service's behalf would be a fake signal.
-
-nixpods.containers.web.restart.policy = "on-failure"; # the default; always overridable
-```
-
-One typed submodule for restart/backoff (`Restart=`, `RestartSec=`, `StartLimitBurst=`,
-`StartLimitIntervalSec=`), shared between containers and pods, instead of every service
-hand-copying that four-key boilerplate and drifting (`RestartSec=5` here, `RestartSec=3` there,
-for no reason anyone could reconstruct). Health is `null` (no healthcheck) unless a command is
-given; every other health field is inert until `cmd` is set, so "I didn't configure a
-healthcheck" and "I configured one badly" stay visibly different states.
-
-### 4. On-demand jobs are a first-class shape, not a service with the wiring removed
-
-Not everything worth declaring is a service that stays up. A job bound to hardware someone has to
-physically insert -- rip this disc -- is started by hand, runs to completion, and then is nothing
-again. Three settings say that, and leaving any one of them out is a real failure rather than an
-untidiness:
-
-```nix
-nixpods.containers.job = {
-  oneshot = true;             # foreground: `systemctl start job` waits, and reports the exit status
-  wantedBy = [ ];             # nothing pulls it in at boot
-  restartIfChanged = false;   # ...and a deploy does not count as somebody starting it
-  restart.policy = "no";
-};
-```
-
-`oneshot` is a real change to what the generator writes, not a label: it drops `-d` and
-`--sdnotify=conmon` from the ExecStart, which is the difference between `systemctl start`
-returning immediately and returning the job's own result. `restartIfChanged = false` exists
-because system-manager's activator calls `ReloadOrRestartUnit` on every unit whose definition
-changed without checking whether it is running, and `reload-or-restart` starts an inactive one --
-so without it, editing an unrelated option and redeploying starts the job. And systemd refuses to
-LOAD a `Type=oneshot` unit whose `Restart=` is `always` or `on-success`, at unit-load time on the
-host; nixpods asserts against that combination at build time instead. All three are transcripts
-in [`docs/gotchas.md`](docs/gotchas.md), not assertions.
-
-`nixpods.ripper` is the first module built out of this shape -- see "Appliances" below.
-
-## Two planes, one declaration
-
-nixpods runs on NixOS (`nixosModules.nixpods`) and on a foreign distro through
-[system-manager](https://github.com/numtide/system-manager)
-(`systemManagerModules.nixpods`). A container is declared the same way on either; there is no
-per-plane translation table and no second copy of the declaration.
-
-That is possible because the mechanism was already plane-neutral, which was confirmed by reading
-system-manager's own `nix/modules/systemd.nix` rather than assumed: its `systemd.packages`
-implementation links every `$package/lib/systemd/system/*` into `/etc/systemd/system` and turns a
-Nix-side definition of a unit a package already provided into `<unit>.d/overrides.conf` -- exactly
-what `overrideStrategy = "asDropin"` means on NixOS. `systemd.tmpfiles.rules` is there too, with
-NixOS's syntax. So the generated package and its `wantedBy` drop-in install unchanged on both.
-
-`modules/nixpods.nix` holds everything that is true on both planes. Each backend adds only what
-cannot be shared:
-
-| | NixOS (`modules/nixos.nix`) | system-manager (`modules/system-manager.nix`) |
-|---|---|---|
-| podman | `virtualisation.podman.enable`, and the generator defaults to that same package | the distro's own package; units are pointed at `nixpods.podman.path` (`/usr/bin/podman`) |
-| checking podman exists | the store path is the proof | a **pre-activation assertion** -- no build can prove a path outside the store exists, and this is the earliest honest check on that plane |
-| checking it is the *right* podman | the two are one package; nothing to compare | a **second pre-activation assertion**: the generating and running podmans must agree on a major version, or the deploy is refused by name |
-| rootless | supported: `systemd.user.services` + the linger warning | **refused by name** -- system-manager's etc builder emits `systemd/system` and nothing else, so a rootless unit would be generated and installed nowhere |
-| `wantedBy = [ "multi-user.target" ]` | lands in `multi-user.target.wants/` | rewritten by system-manager's own `substituteTarget` to `system-manager.target.wants/` -- same declaration, different directory; see [`docs/gotchas.md`](docs/gotchas.md) |
-
-The generator that runs at build time is always a Nix package (`nixpods.podman.package`) -- there
-is no other way to translate at build time. What `nixpods.podman.path` changes is only the binary
-the generated `ExecStart=` names, via the one extra environment variable the generator reads. A
-foreign-distro host therefore does not end up with a second podman CLI writing the same
-`/var/lib/containers` as the distro's own.
-
-### The version skew that advice alone did not close
-
-Because those are two different binaries, and the FLAGS in a generated `ExecStart=` are the
-vocabulary of whichever podman wrote them, a foreign-distro host is asking one podman to execute
-another's command line. That is not a hypothetical gap: nixpkgs-unstable currently ships podman
-**5.8.4** while the Arch host this repo deploys to ships podman **6.0.2** -- a major-version
-boundary, in the direction where a moved flag fails at container start, on the host, after a build
-that succeeded.
-
-`nixpods.podman.requireMatchingMajor` (default `true`) refuses that deploy by name. It rides the
-pre-activation hook rather than an assertion for the same reason the `-x` check does: the target's
-podman version is not knowable at build time. Set it `false` to cross that boundary knowingly --
-the report still prints on every deploy, exactly like `allowFloatingTag`'s warning, so a host that
-took the shortcut never looks like one that did not. [`docs/gotchas.md`](docs/gotchas.md) has the
-transcript of all four branches exercised against `/bin/sh`.
-
-## Appliances
-
-`nixpods.ripper` -- an optical-disc ripper (`rix1337/docker-ripper`) as an on-demand podman job
-bound to a physical drive. A host says only what is true about that host:
-
-```nix
-nixpods.ripper = {
-  enable = true;
-  outputDir = "/srv/rips";        # no default: a rip lands in a content tree only the host knows
-  timeZone = "America/Los_Angeles";     # optional; no timezone is invented here
-  image.digest = "sha256:...";    # or allowFloatingTag = true, out loud
-};
-```
-
-Everything else -- the image, the two mount points it expects, its `PUID`/`PGID`/`TZ` contract,
-the device passthrough, the `--privileged` its rip tools' raw SG_IO ioctls need, and the
-run-to-completion unit shape -- is mechanism, identical on every host that ever wants the job, and
-lives in `modules/ripper.nix`. It renders into `nixpods.containers.<name>` like any other caller,
-which means it inherits this repo's own digest assertion: an appliance cannot quietly float its
-own image.
-
-Why an appliance belongs in a translator repo at all: the README's own Boundaries section says
-nixpods is for workloads that are single-host BY NATURE -- real local state, a hardware
-dependency, an identity welded to one machine. A drive on one desk is that statement in its purest
-form. Left in a private host config, "how do you rip a disc with this image" gets retyped per host
-and per plane, and the copies drift.
-
-## Boundaries
-
-**vs. k3s** -- k3s is the default for services here. nixpods is for workloads that are
-single-host **by nature** -- something with real local state, a hardware dependency, or an
-identity tied to one specific machine -- not merely for something that happens to be small today.
-"It's small" is not a reason to reach for nixpods; "it cannot be anything but this one host" is.
-
-**vs. a VM** -- reach for a VM only when the workload needs a different KERNEL (a different OS
-entirely, or kernel-level isolation a container can't give). If the workload runs Linux and needs
-process/namespace isolation, that is what a container already is; a VM is heavier machinery for a
-question nixpods already answers.
-
-**vs. `virtualisation.oci-containers`** -- the honest comparison, not an overstated one:
-`oci-containers` already sets `Type=notify`/`NotifyAccess=all` and has its own typed `sdnotify`
-enum (`container`/`conmon`/`healthy`/`ignore`) -- verified directly against
-`nixos/modules/virtualisation/oci-containers.nix`; this repo does not reinvent that. What
-`oci-containers` genuinely lacks, also verified directly against that same module, is `Pod=`
-(no pod-grouping concept at all) and a typed `HealthCmd=`/interval/timeout/retries surface (a
-healthcheck there means hand-assembling `--health-cmd=...` into a raw `extraOptions` string
-yourself). Reach for nixpods specifically when pod-grouping or a typed healthcheck convention is
-what you need; `oci-containers` remains a perfectly reasonable choice for a single standalone
-container that needs neither.
+| Output | Contents |
+|---|---|
+| `nixosModules.nixpods`, `nixosModules.default` | `modules/nixos.nix`: the NixOS backend. |
+| `systemManagerModules.nixpods`, `systemManagerModules.default` | `modules/system-manager.nix`: the system-manager backend. |
+| `nixosModules.packages` | `modules/packages.nixos.nix`: installs `nixpods.packages` through `environment.systemPackages`. |
+| `systemManagerModules.packages` | `modules/packages.arch.nix`: publishes `nixpods.packages` to `nixarch.packages.pacman` and `nixarch.packages.aur`. |
+| `lib.render` | `lib/render.nix`: the pure renderers. |
+| `lib.build` | `lib/build.nix`: `mkQuadletUnitPackage`. |
+| `lib.options` | `lib/options.nix`: shared option fragments. |
+| `checks.<system>.*` | `eval-tests`, `quadlet-generates-real-units`, `quadlet-honours-foreign-podman-path`, `system-manager-eval-tests`. |
+| `packages.<system>.demo-malformed-container-fails-build` | A deliberately failing demo derivation, not a check. |
+| `formatter.<system>` | `nixfmt-rfc-style`. |
 
 ## Usage
 
 ```nix
 {
-  inputs.nixpods.url = "github:corbet-nix/nixpods-corbet-ch";
+  inputs.nixpods.url = "github:example/nixpods"; # replace with this repository's URL
+  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 
   outputs = { self, nixpkgs, nixpods, ... }: {
-    nixosConfigurations.myhost = nixpkgs.lib.nixosSystem {
+    nixosConfigurations.host-a = nixpkgs.lib.nixosSystem {
       system = "x86_64-linux";
       modules = [
-        nixpods.nixosModules.default   # or nixpods.systemManagerModules.default
+        nixpods.nixosModules.default
         {
           nixpods.containers.web = {
             image = {
@@ -304,54 +84,302 @@ container that needs neither.
 }
 ```
 
+The same declarations can be used on the system-manager plane by importing
+`nixpods.systemManagerModules.default` instead of the NixOS module. On that plane podman is
+expected at `/usr/bin/podman`; `nixpods.podman.path` can override that.
+
+A pod, a network and a volume declared alongside a container:
+
+```nix
+{
+  nixpods.pods.webpod = { };
+  nixpods.networks.backend = {
+    driver = "bridge";
+    subnet = "192.0.2.0/24";
+  };
+  nixpods.volumes.data = { };
+
+  nixpods.containers.web = {
+    image = {
+      repository = "example.org/app";
+      digest = "sha256:0000000000000000000000000000000000000000000000000000000000000000";
+    };
+    pod = "webpod";
+    network = "backend.network";
+    volumes = [ "data.volume:/data" ];
+  };
+}
+```
+
+## Options
+
+### `nixpods.containers`
+
+| Option | Type | Default | Purpose |
+|---|---|---|---|
+| `nixpods.containers` | `attrsOf submodule` | `{ }` | Containers by name. |
+| `nixpods.containers.<name>.enable` | `bool` | `true` | Generate and install this container. |
+| `nixpods.containers.<name>.image.repository` | `str` | required | Image repository. |
+| `nixpods.containers.<name>.image.tag` | `nullOr str` | `null` | Human-readable tag; never authoritative on its own. |
+| `nixpods.containers.<name>.image.digest` | `nullOr (strMatching "sha256:[0-9a-f]{64}")` | `null` | Digest that pins the pulled image. |
+| `nixpods.containers.<name>.image.allowFloatingTag` | `bool` | `false` | Permit an image with no digest; adds a warning naming the container. |
+| `nixpods.containers.<name>.rootless.uid` | `nullOr int` | `null` | uid of the systemd `--user` manager; `null` means rootful. |
+| `nixpods.containers.<name>.command` | `nullOr str` | `null` | Arguments appended after the image (Quadlet `Exec=`). |
+| `nixpods.containers.<name>.entrypoint` | `nullOr str` | `null` | Override the image entrypoint (Quadlet `Entrypoint=`). |
+| `nixpods.containers.<name>.user` | `nullOr str` | `null` | In-container user, name or `uid[:gid]` (Quadlet `User=`). |
+| `nixpods.containers.<name>.pod` | `nullOr str` | `null` | Name of a `nixpods.pods.<name>` to join; rendered as `<name>.pod`. |
+| `nixpods.containers.<name>.network` | `nullOr str` | `null` | Raw Quadlet `Network=` value. |
+| `nixpods.containers.<name>.environment` | `attrsOf str` | `{ }` | Environment variables inside the container. |
+| `nixpods.containers.<name>.volumes` | `listOf str` | `[ ]` | Raw `SRC:DEST[:OPTIONS]` volume specs. |
+| `nixpods.containers.<name>.devices` | `listOf str` | `[ ]` | Host devices as `HOST[:CONTAINER][:PERMISSIONS]` (Quadlet `AddDevice=`). |
+| `nixpods.containers.<name>.ports` | `listOf str` | `[ ]` | Port publish specs (Quadlet `PublishPort=`). |
+| `nixpods.containers.<name>.waitForNetworkOnline` | `bool` | `true` | Add Quadlet's network-online dependency; `false` renders `[Quadlet] DefaultDependencies=false`. |
+| `nixpods.containers.<name>.health.cmd` | `nullOr str` | `null` | Health command (Quadlet `HealthCmd=`); `null` disables the healthcheck. |
+| `nixpods.containers.<name>.health.interval` | `str` | `"30s"` | `HealthInterval=`; inert unless `cmd` is set. |
+| `nixpods.containers.<name>.health.timeout` | `str` | `"5s"` | `HealthTimeout=`; inert unless `cmd` is set. |
+| `nixpods.containers.<name>.health.retries` | `unsigned int` | `3` | `HealthRetries=`; inert unless `cmd` is set. |
+| `nixpods.containers.<name>.health.startPeriod` | `str` | `"5s"` | `HealthStartPeriod=`; inert unless `cmd` is set. |
+| `nixpods.containers.<name>.oneshot` | `bool` | `false` | Render `Type=oneshot`; the container runs in the foreground to completion. |
+| `nixpods.containers.<name>.restart.policy` | `enum [ "no" "on-success" "on-failure" "on-abnormal" "on-abort" "on-watchdog" "always" ]` | `"on-failure"` | systemd `Restart=` policy. |
+| `nixpods.containers.<name>.restart.restartSec` | `unsigned int` | `5` | `RestartSec=`. |
+| `nixpods.containers.<name>.restart.startLimitBurst` | `unsigned int` | `3` | `StartLimitBurst=`. |
+| `nixpods.containers.<name>.restart.startLimitIntervalSec` | `unsigned int` | `600` | `StartLimitIntervalSec=`. |
+| `nixpods.containers.<name>.restartIfChanged` | `bool` | `true` | Whether activation may restart the unit when its definition changed. |
+| `nixpods.containers.<name>.wantedBy` | `listOf str` | `[ "multi-user.target" ]` | systemd targets that pull the unit in. |
+| `nixpods.containers.<name>.extraUnitConfig` | `attrsOf (either str (listOf str))` | `{ }` | Extra `[Unit]` keys. |
+| `nixpods.containers.<name>.extraContainerConfig` | `attrsOf (either str (listOf str))` | `{ }` | Extra `[Container]` keys. |
+| `nixpods.containers.<name>.extraServiceConfig` | `attrsOf (either str (listOf str))` | `{ }` | Extra `[Service]` keys. |
+
+Assertions for containers: an enabled container must have `image.digest` set or
+`image.allowFloatingTag = true`; a `oneshot` container must use one of the five restart
+policies systemd accepts for `Type=oneshot`; a `pod` reference must name a declared
+`nixpods.pods.<name>`. An enabled container with no digest and `allowFloatingTag = true`
+produces a warning naming it. Across all kinds, duplicate container/pod names and duplicate
+generated service names are assertions.
+
+### `nixpods.pods`
+
+| Option | Type | Default | Purpose |
+|---|---|---|---|
+| `nixpods.pods` | `attrsOf submodule` | `{ }` | Pods by name. |
+| `nixpods.pods.<name>.enable` | `bool` | `true` | Generate and install this pod. |
+| `nixpods.pods.<name>.rootless.uid` | `nullOr int` | `null` | uid of the systemd `--user` manager; `null` means rootful. |
+| `nixpods.pods.<name>.network` | `nullOr str` | `null` | Raw Quadlet `Network=` value for the pod's shared namespace. |
+| `nixpods.pods.<name>.ports` | `listOf str` | `[ ]` | Pod-level port publish specs (Quadlet `PublishPort=`). |
+| `nixpods.pods.<name>.restart.policy` | `enum [ "no" "on-success" "on-failure" "on-abnormal" "on-abort" "on-watchdog" "always" ]` | `"on-failure"` | systemd `Restart=` policy. |
+| `nixpods.pods.<name>.restart.restartSec` | `unsigned int` | `5` | `RestartSec=`; the pod renderer does not emit this key. |
+| `nixpods.pods.<name>.restart.startLimitBurst` | `unsigned int` | `3` | `StartLimitBurst=`. |
+| `nixpods.pods.<name>.restart.startLimitIntervalSec` | `unsigned int` | `600` | `StartLimitIntervalSec=`. |
+| `nixpods.pods.<name>.restartIfChanged` | `bool` | `true` | Whether activation may restart the unit when its definition changed. |
+| `nixpods.pods.<name>.wantedBy` | `listOf str` | `[ ]` | systemd targets that pull the unit in. |
+| `nixpods.pods.<name>.extraUnitConfig` | `attrsOf (either str (listOf str))` | `{ }` | Extra `[Unit]` keys. |
+| `nixpods.pods.<name>.extraPodConfig` | `attrsOf (either str (listOf str))` | `{ }` | Extra `[Pod]` keys. |
+| `nixpods.pods.<name>.extraServiceConfig` | `attrsOf (either str (listOf str))` | `{ }` | Extra `[Service]` keys. |
+
+### `nixpods.networks`
+
+| Option | Type | Default | Purpose |
+|---|---|---|---|
+| `nixpods.networks` | `attrsOf submodule` | `{ }` | Networks by name. |
+| `nixpods.networks.<name>.enable` | `bool` | `true` | Generate and install this network. |
+| `nixpods.networks.<name>.rootless.uid` | `nullOr int` | `null` | uid of the systemd `--user` manager; `null` means rootful. |
+| `nixpods.networks.<name>.driver` | `nullOr (enum [ "bridge" "macvlan" "ipvlan" ])` | `null` | Quadlet `Driver=`; `null` leaves podman's default. |
+| `nixpods.networks.<name>.internal` | `bool` | `false` | Restrict the network from reaching outside the host (Quadlet `Internal=`). |
+| `nixpods.networks.<name>.subnet` | `nullOr str` | `null` | Quadlet `Subnet=`. |
+| `nixpods.networks.<name>.gateway` | `nullOr str` | `null` | Quadlet `Gateway=`; meaningful alongside `subnet`. |
+| `nixpods.networks.<name>.restartIfChanged` | `bool` | `true` | Whether activation may restart the unit when its definition changed. |
+| `nixpods.networks.<name>.wantedBy` | `listOf str` | `[ ]` | systemd targets that pull the unit in. |
+| `nixpods.networks.<name>.extraUnitConfig` | `attrsOf (either str (listOf str))` | `{ }` | Extra `[Unit]` keys. |
+| `nixpods.networks.<name>.extraNetworkConfig` | `attrsOf (either str (listOf str))` | `{ }` | Extra `[Network]` keys. |
+
+The network renderer always emits `NetworkDeleteOnStop=true`.
+
+### `nixpods.volumes`
+
+| Option | Type | Default | Purpose |
+|---|---|---|---|
+| `nixpods.volumes` | `attrsOf submodule` | `{ }` | Volumes by name. |
+| `nixpods.volumes.<name>.enable` | `bool` | `true` | Generate and install this volume. |
+| `nixpods.volumes.<name>.rootless.uid` | `nullOr int` | `null` | uid of the systemd `--user` manager; `null` means rootful. |
+| `nixpods.volumes.<name>.restartIfChanged` | `bool` | `true` | Whether activation may restart the unit when its definition changed. |
+| `nixpods.volumes.<name>.wantedBy` | `listOf str` | `[ ]` | systemd targets that pull the unit in. |
+| `nixpods.volumes.<name>.extraUnitConfig` | `attrsOf (either str (listOf str))` | `{ }` | Extra `[Unit]` keys. |
+| `nixpods.volumes.<name>.extraVolumeConfig` | `attrsOf (either str (listOf str))` | `{ }` | Extra `[Volume]` keys. |
+
+### `nixpods.podman`
+
+| Option | Type | Default | Purpose |
+|---|---|---|---|
+| `nixpods.podman.package` | `package` | `pkgs.podman` (the NixOS backend defaults it to `config.virtualisation.podman.package`) | Podman package whose quadlet binary generates the units. |
+| `nixpods.podman.path` | `nullOr str` | `null` (the system-manager backend defaults it to `/usr/bin/podman`) | Absolute binary path written into the generated `Exec*=` lines; `null` uses `package`'s store path. |
+| `nixpods.podman.requireMatchingMajor` | `bool` | `true` | Refuse a system-manager deploy when the generating and running podman differ in major version. |
+
+On the system-manager plane, two pre-activation assertions are registered when anything is
+declared: one checks that `nixpods.podman.path` is executable, and one compares its major
+version with `nixpods.podman.package`. With `requireMatchingMajor = false` the version
+report is still printed but the deploy is not refused.
+
+### `nixpods.ripper`
+
+| Option | Type | Default | Purpose |
+|---|---|---|---|
+| `nixpods.ripper.enable` | `bool` | `false` | Enable the on-demand optical-disc ripper appliance. |
+| `nixpods.ripper.name` | `str` | `"ripper"` | The `nixpods.containers.<name>` the appliance renders into. |
+| `nixpods.ripper.image.repository` | `str` | `"docker.io/rix1337/docker-ripper"` | Image repository. |
+| `nixpods.ripper.image.tag` | `nullOr str` | `"manual-latest"` | Human-readable tag. |
+| `nixpods.ripper.image.digest` | `nullOr (strMatching "sha256:[0-9a-f]{64}")` | `null` | Digest that pins the image. |
+| `nixpods.ripper.image.allowFloatingTag` | `bool` | `false` | Permit an image with no digest; adds a warning. |
+| `nixpods.ripper.device` | `str` | `"/dev/sr0"` | Host optical drive device node passed into the container. |
+| `nixpods.ripper.outputDir` | `path` | required | Host directory written as the container's `/out`. |
+| `nixpods.ripper.stateDir` | `path` | `"/var/lib/ripper"` | Host directory written as the container's `/config`. |
+| `nixpods.ripper.puid` | `int` | `1000` | UID the container writes files as (`PUID`). |
+| `nixpods.ripper.pgid` | `int` | `1000` | GID the container writes files as (`PGID`). |
+| `nixpods.ripper.timeZone` | `nullOr str` | `null` | `TZ` inside the container; `null` passes no `TZ`. |
+| `nixpods.ripper.privileged` | `bool` | `true` | Add `--privileged` to `PodmanArgs=`. |
+| `nixpods.ripper.extraPodmanArgs` | `listOf str` | `[ ]` | Extra raw podman flags appended to `PodmanArgs=`. |
+
+When enabled, the appliance creates `systemd.tmpfiles.rules` for `stateDir` and
+`outputDir`, then renders into `nixpods.containers.<name>` with `oneshot = true`,
+`wantedBy = [ ]`, `restartIfChanged = false`, `restart.policy = "no"`, the configured
+device, the `/out` and `/config` mounts, `PUID`/`PGID` (and `TZ` when set) environment
+variables, `GroupAdd=cdrom`, and `PodmanArgs=--privileged` when `privileged` is true.
+
+### `nixpods.packages`
+
+| Option | Type | Default | Purpose |
+|---|---|---|---|
+| `nixpods.packages.baseline` | `listOf str` | `[ "podman-compose" ]` | Baseline package names before backend mapping. |
+| `nixpods.packages.archPackages` | `listOf str` | computed: `lib.unique baseline` | Pacman package names consumed by the Arch backend. |
+| `nixpods.packages.aurPackages` | `listOf str` | computed: `[ ]` | AUR package names consumed by the Arch backend. |
+| `nixpods.packages.nixosPackages` | `listOf str` | computed: `lib.unique baseline` | Nixpkgs attribute names installed by the NixOS backend. |
+
+The NixOS backend installs the resolvable `nixosPackages` into `environment.systemPackages`
+and fails evaluation, naming them, if any entry does not resolve in nixpkgs.
+
+### Internal computed options
+
+These are `readOnly` and `internal`; they are consumed by the plane backends and are not
+intended as user input.
+
+| Option | Type | Value |
+|---|---|---|
+| `nixpods.containers.<name>.ref` | `str` | `<name>.container` |
+| `nixpods.containers.<name>.serviceName` | `str` | `<name>` |
+| `nixpods.containers.<name>.text` | `str` | Rendered `.container` text. |
+| `nixpods.pods.<name>.ref` | `str` | `<name>.pod` |
+| `nixpods.pods.<name>.serviceName` | `str` | `<name>-pod` |
+| `nixpods.pods.<name>.text` | `str` | Rendered `.pod` text. |
+| `nixpods.networks.<name>.ref` | `str` | `<name>.network` |
+| `nixpods.networks.<name>.serviceName` | `str` | `<name>-network` |
+| `nixpods.networks.<name>.text` | `str` | Rendered `.network` text. |
+| `nixpods.volumes.<name>.ref` | `str` | `<name>.volume` |
+| `nixpods.volumes.<name>.serviceName` | `str` | `<name>-volume` |
+| `nixpods.volumes.<name>.text` | `str` | Rendered `.volume` text. |
+| `nixpods.build.systemUnits` | `nullOr package` | Rootful generated units, or `null` when none are declared. |
+| `nixpods.build.userUnits` | `nullOr package` | Rootless generated units, or `null` when none are declared. |
+| `nixpods.build.userOverrides` | `attrsOf raw` | `systemd.user.services` drop-ins for rootless units. |
+| `nixpods.build.rootlessUids` | `attrsOf int` | `serviceName` to uid for rootless objects. |
+
+## Rendered Quadlet keys
+
+`lib/render.nix` maps the typed options to Quadlet keys as follows.
+
+| Option | Rendered key |
+|---|---|
+| `image.repository`, `image.tag`, `image.digest` | `Image=` as `repository[:tag][@digest]` |
+| `command` | `Exec=` |
+| `entrypoint` | `Entrypoint=` |
+| `user` | `User=` |
+| `pod` | `Pod=<name>.pod` |
+| `network` | `Network=` |
+| `environment` | one `Environment=` line per entry |
+| `volumes` | one `Volume=` line per entry |
+| `devices` | one `AddDevice=` line per entry |
+| `ports` | one `PublishPort=` line per entry |
+| `health.cmd` | `HealthCmd=` |
+| `health.interval`, `timeout`, `retries`, `startPeriod` | `HealthInterval=`, `HealthTimeout=`, `HealthRetries=`, `HealthStartPeriod=`, emitted only when `cmd` is set |
+| `waitForNetworkOnline = false` | `[Quadlet] DefaultDependencies=false` |
+| `oneshot = true` | `[Service] Type=oneshot` |
+| `restart.policy` | `Restart=` |
+| `restart.restartSec` | `RestartSec=` (containers only) |
+| `restart.startLimitBurst`, `startLimitIntervalSec` | `StartLimitBurst=`, `StartLimitIntervalSec=` |
+| `wantedBy`, `restartIfChanged` | drop-in on `systemd.services.<name>` / `systemd.user.services.<name>` with `overrideStrategy = "asDropin"`; not rendered into Quadlet text |
+
+Pods render `[Unit] Description=`, `StartLimitBurst=`, `StartLimitIntervalSec=`,
+`[Pod] Network=`, `PublishPort=`, and `[Service] Restart=`. Networks render `[Unit]
+Description=`, `[Network] Driver=`, `Internal=` (only when true), `Subnet=`, `Gateway=`,
+and `NetworkDeleteOnStop=true`. Volumes render `[Unit] Description=` and whatever
+`extraVolumeConfig` contains. The rendered Quadlet text contains no `[Install]` section.
+
+## Checks and tests
+
+| Check | Kind | What it verifies |
+|---|---|---|
+| `checks.<system>.eval-tests` | Evaluation and pure render tests | Composes NixOS configurations through `lib.nixosSystem` and calls `lib/render.nix` directly. Covers image pinning and its opt-out, digest format, pod references, duplicate names, rootless linger warnings, `oneshot` restart rules, the ripper appliance, `asDropin`/`wantedBy` wiring, the packages module, and renderer output. A failing result throws at evaluation. |
+| `checks.<system>.quadlet-generates-real-units` | Real build | Runs the generator on a container and a pod, then greps the generated units for a real `ExecStart=...podman run`, `Type=notify`, `NotifyAccess=all`, `Pod=` resolved to `BindsTo=`, the healthcheck flag, and the pod's reverse `Wants=`. |
+| `checks.<system>.quadlet-honours-foreign-podman-path` | Real build | Builds with `podmanPath = "/usr/bin/podman"` and checks that `ExecStart=`/`ExecStop=` name that path, that `Type=oneshot` reaches the unit, that the device is passed through, and that `-d`/`--sdnotify=conmon` are absent. |
+| `checks.<system>.system-manager-eval-tests` | Evaluation and real build | Composes a real system-manager configuration through `makeSystemConfig`, checks the generated `systemd.packages`/`systemd.services` entries, the pre-activation assertions, version-skew behaviour, the rootless refusal, and the ripper; then builds the generated unit and reads it back. |
+
+`packages.<system>.demo-malformed-container-fails-build` is not a check. It feeds a
+container with an unrecognized key through the same `mkQuadletUnitPackage` mechanism and is
+expected to fail when built.
+
+The checks are run by:
+
+```sh
+nix flake check
+```
+
+This evaluates and builds the checks for the current system. `--all-systems` extends the
+evaluation and build to both declared systems. The deliberately failing demo is built
+separately:
+
+```sh
+nix build .#demo-malformed-container-fails-build
+```
+
+That command is expected to fail.
+
+CI uses the ccid runner. `.ci/ccid.toml` defines the selectors `native`, `eval`, `list` and
+`all-systems`. `.ci/run-cached.sh` accepts `native,eval,list`, `native,list` or
+`all-systems`. The `verify` job runs `native,list` on push and pull request; the `heavy`
+job runs `all-systems` on manual dispatch. The script runs `nix flake metadata
+--no-update-lock-file` and then the selected checks through `ccid cached`.
+
+## Integration with sibling repositories
+
+| Direction | Repository | Detail |
+|---|---|---|
+| Flake input | `nixpkgs` (`nixos-unstable`) | Provides packages, `lib`, and the NixOS evaluation used by checks. |
+| Flake input | `system-manager` | Used only by `checks/system-manager-eval-tests.nix`; `systemManagerModules.nixpods` itself takes no input from it. Its `nixpkgs` input follows this flake's `nixpkgs`. |
+| No input | sibling nix\* repositories | No sibling repository currently lists `nixpods` as a flake input. |
+| Option-level dependency | `nixarch` | `modules/packages.arch.nix` writes `nixarch.packages.pacman` and `nixarch.packages.aur`; it is only usable alongside an `nixarch` module, but it is not a flake input of this repository. |
+
 ## Repository layout
 
 | Path | Purpose |
 |---|---|
-| `flake.nix` | Flake entry point: `nixosModules.nixpods` / `systemManagerModules.nixpods` / `.default`, the pure `lib.*`, `checks`, and the deliberately-failing demo `packages` output. |
-| `modules/containers.nix` | `nixpods.containers.<name>` -- the main policy-bearing option surface. |
-| `modules/pods.nix` / `networks.nix` / `volumes.nix` | The other three Quadlet kinds, deliberately thin. |
-| `modules/nixpods.nix` | The wiring that is true on every plane: collects every declared object, runs the real generator, installs via `systemd.packages`. |
-| `modules/nixos.nix` / `modules/system-manager.nix` | The two thin per-plane backends; each header says exactly what it adds and why that part could not be shared. |
-| `modules/packages.nix` / `packages.arch.nix` / `packages.nixos.nix` | `nixpods.packages` -- the one declared-tooling exception (`podman-compose`), opt-in and separate from the plane-neutral wiring above. |
-| `modules/ripper.nix` | `nixpods.ripper` -- the first appliance: an optical-disc ripper as an on-demand job. |
-| `lib/build.nix` | The vendored `mkQuadletUnitPackage` -- see its own header for the full credit and reasoning. |
-| `lib/render.nix` | The pure typed-option -> Quadlet-INI translation table. |
-| `lib/options.nix` | Option fragments shared by all four kinds and by appliances (image pinning, root/rootless, restart, escape hatches). |
-| `docs/gotchas.md` | The empirical findings this design is built on -- transcripts, not assertions. |
-| `checks/default.nix` | Eval-time + two real-build checks; see its own header for the split. |
-| `checks/system-manager-eval-tests.nix` | The other plane, evaluated for real through system-manager's own `makeSystemConfig` -- and its generated unit built and read back. |
-| `checks/demo-malformed-fails-build.nix` | The negative proof: `nix build .#demo-malformed-container-fails-build` is SUPPOSED to fail. |
-| `experiments/` | Open judgment calls, not yet settled -- see [`experiments/README.md`](experiments/README.md). |
-| `studies/` | Written-up findings that changed a decision -- see [`studies/README.md`](studies/README.md). |
-
-## Status
-
-The mechanism (`lib/build.nix`), the full policy layer (image pinning, root/rootless default,
-health/restart conventions, the on-demand job shape), both planes, and one appliance are
-implemented and covered by `nix flake check`:
-
-- eval-time assertions, on both planes -- an unpinned image, a dangling `Pod=` reference, a
-  container/pod name collision, a `Type=oneshot` unit with a `Restart=` systemd would refuse to
-  load, a rootless object on a plane with no user unit tree: each fails evaluation by name;
-- the two pre-activation checks the foreign-distro plane needs, asserted for their content rather
-  than merely for their presence: podman exists at the path the units name, and the generating and
-  running podmans agree on a major version -- including that the opt-out keeps the report and drops
-  only the refusal, and that the script uses shell built-ins alone (no awk/sed/grep, none of which
-  this config may assume on a distro it does not own);
-- three real, non-eval builds that run the actual generator and grep its output for the facts
-  that prove the mechanism -- real `ExecStart=`, `Type=notify`, `NotifyAccess=all`, `Pod=`
-  resolved to a literal `BindsTo=`, the healthcheck flag; a foreground `Type=oneshot` ExecStart
-  with `-d`/`--sdnotify` gone and the device passed through; and the system-manager plane's own
-  generated unit, built through system-manager's `makeSystemConfig` and read back, calling
-  `/usr/bin/podman`.
-
-`systemd-analyze verify` was run against this exact mechanism empirically, live, outside the Nix
-build sandbox (which has no writable `/run` for it to use) -- see
-[`docs/gotchas.md`](docs/gotchas.md) for that transcript; it is not re-invoked by `nix flake
-check` itself, and `checks/default.nix`'s own comment says why. Not yet done, deliberately:
-`.build`/`.image`/`.kube`/`.artifact` Quadlet kinds (see `experiments/README.md`'s open question
-003 for why, and the most likely next one to actually earn its own module).
+| `flake.nix` | Flake outputs: modules, pure `lib`, checks, the demo package, and the formatter. |
+| `modules/containers.nix` | `nixpods.containers.<name>` options, assertions and warnings. |
+| `modules/pods.nix` | `nixpods.pods.<name>` options. |
+| `modules/networks.nix` | `nixpods.networks.<name>` options. |
+| `modules/volumes.nix` | `nixpods.volumes.<name>` options. |
+| `modules/nixpods.nix` | Plane-neutral wiring: collects objects, builds units, installs through `systemd.packages`, defines `nixpods.podman` and `nixpods.build`. |
+| `modules/nixos.nix` | NixOS backend: `virtualisation.podman`, rootless units, linger warning. |
+| `modules/system-manager.nix` | system-manager backend: distribution podman path, pre-activation assertions, rootless refusal. |
+| `modules/ripper.nix` | `nixpods.ripper` appliance. |
+| `modules/packages.nix` | `nixpods.packages` baseline and backend-mapped outputs. |
+| `modules/packages.arch.nix` | Arch/system-manager backend for `nixpods.packages`. |
+| `modules/packages.nixos.nix` | NixOS backend for `nixpods.packages`. |
+| `lib/render.nix` | Pure typed-option to Quadlet-INI translation. |
+| `lib/build.nix` | `mkQuadletUnitPackage`: runs the generator and checks its output. |
+| `lib/options.nix` | Shared option fragments: image pinning, rootless, restart, escape hatches, `wantedBy`, `restartIfChanged`. |
+| `checks/default.nix` | Evaluation, render, package and real-build checks for the NixOS plane. |
+| `checks/system-manager-eval-tests.nix` | system-manager evaluation checks and a real build of the generated unit. |
+| `checks/demo-malformed-fails-build.nix` | The deliberately failing demo package. |
+| `docs/gotchas.md` | Recorded findings about the generator and systemd behaviour. |
+| `.ci/` | ccid check selection and runner script. |
+| `.forgejo/workflows/` | Forgejo workflow adapters for the `verify` and `heavy` jobs. |
 
 ## Licence
 
